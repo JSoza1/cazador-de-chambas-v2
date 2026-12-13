@@ -106,9 +106,7 @@ export class IndeedAdapter implements JobPortalAdapter {
       (await page.locator('body').innerText({ timeout: 3000 }).catch(() => '')) || ''
     ).toLowerCase();
 
-    const combinedText = `${pageTitle}\n${bodyText}`;
-
-    // 1. Detección instantánea por DOM (iframe de Cloudflare Turnstile / inputs ocultos / contenedores de desafío)
+    // 1. Detección instantánea por DOM (iframe de Cloudflare Turnstile / reCAPTCHA visual / inputs ocultos de desafío)
     const hasChallengeDom = await page
       .locator(INDEED_SELECTORS.challengeDom)
       .first()
@@ -117,14 +115,19 @@ export class IndeedAdapter implements JobPortalAdapter {
     const hasTurnstileInput =
       (await page.locator('input[name="cf-turnstile-response"]').count().catch(() => 0)) > 0;
 
-    // 2. Detección por texto/URL en español e inglés ("Verificación adicional requerida", "ID de Ray", etc.)
-    // Nota: evitar el genérico "captcha" porque el footer legal de SmartApply dice "protegido por reCAPTCHA".
+    // 2. Detección por título de pestaña, URL y frases específicas de desafío
+    // (evitamos palabras sueltas como "cloudflare" o "un momento" en bodyText porque pueden aparecer en descripciones de empleos tech).
+    const isChallengeTitle = /^(un momento|just a moment|attention required)/i.test(pageTitle.trim());
+    const hasChallengeBodyPhrase =
+      /verificación adicional requerida|verificacion adicional requerida|additional verification required|verifique que es un ser humano|verify you are human|tu id de ray|your ray id|cloudflare ray id|resolución de problemas de errores de cloudflare/.test(
+        bodyText,
+      );
+
     if (
       hasChallengeDom ||
       hasTurnstileInput ||
-      /verificación adicional requerida|verificacion adicional requerida|additional verification required|verifique que es un ser humano|verify you are human|cloudflare|id de ray|ray id|just a moment|un momento|hcaptcha|turnstile/.test(
-        combinedText,
-      ) ||
+      isChallengeTitle ||
+      hasChallengeBodyPhrase ||
       currentUrl.includes('challenge') ||
       currentUrl.includes('__cf_chl')
     ) {
@@ -175,17 +178,22 @@ export class IndeedAdapter implements JobPortalAdapter {
     const bodyText = (
       (await page.locator('body').innerText({ timeout: 2500 }).catch(() => '')) || ''
     ).toLowerCase();
-    const combined = `${pageTitle}\n${bodyText}`;
 
+    const isChallengeTitle = /^(un momento|just a moment|attention required)/i.test(pageTitle.trim());
     if (
       hasChallengeDom ||
-      /verificación adicional requerida|verificacion adicional requerida|additional verification required|verifique que es un ser humano|verify you are human|cloudflare|id de ray|ray id/.test(
-        combined,
+      isChallengeTitle ||
+      /verificación adicional requerida|verificacion adicional requerida|additional verification required|verifique que es un ser humano|verify you are human|tu id de ray|your ray id|cloudflare ray id/.test(
+        bodyText,
       )
     ) {
       return 'Indeed mostró verificación adicional de Cloudflare (requiere resolución manual).';
     }
-    if (/demasiadas solicitudes|too many requests|403 forbidden|tráfico inusual|unusual traffic/.test(combined)) {
+    if (
+      /demasiadas solicitudes|too many requests|403 forbidden|tráfico inusual|unusual traffic/.test(
+        `${pageTitle}\n${bodyText}`,
+      )
+    ) {
       return 'Indeed mostró un aviso de límite temporal o tráfico inusual.';
     }
     return null;
