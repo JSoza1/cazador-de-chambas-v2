@@ -65,13 +65,21 @@ export class OrchestratorService {
 
     try {
       let page = await this.browser.open();
-      let consecutiveEmptyPages = 0;
+      const emptyStreakByPortal = new Map<string, number>();
+      const blockedPortals = new Set<string>();
       let softLimitReached = false;
 
       for (let searchIndex = 0; searchIndex < searches.length; searchIndex++) {
         const search = searches[searchIndex];
         if (!search || softLimitReached || this.telegram.isStopRequested()) {
           break;
+        }
+        if (blockedPortals.has(search.portal)) {
+          this.logger.warn(
+            'Guard',
+            `Omitiendo "${search.name}" porque ${search.portal} quedó bloqueado en este ciclo.`,
+          );
+          continue;
         }
 
         // Reciclar Chromium al cambiar de búsqueda para liberar memoria acumulada
@@ -109,39 +117,32 @@ export class OrchestratorService {
           this.logger.info('Search', `🃏 Tarjetas detectadas: ${cards.length}`);
 
           if (cards.length === 0) {
-            consecutiveEmptyPages += 1;
+            const nextStreak = (emptyStreakByPortal.get(search.portal) ?? 0) + 1;
+            emptyStreakByPortal.set(search.portal, nextStreak);
             const softBlock = await adapter.detectSoftBlock(page);
+            const pageTitle = (await page.title().catch(() => '')).trim();
             if (softBlock) {
               this.logger.warn('Guard', softBlock);
               this.storage.logEvent('warn', softBlock, 'PORTAL_CHALLENGE', runId);
             } else {
-              const pageTitle = (await page.title().catch(() => '')).trim();
               this.logger.warn(
                 'Search',
-                `0 tarjetas detectadas en esta página (racha vacía: ${consecutiveEmptyPages}/3) | title="${pageTitle}" | url=${page.url()}`,
+                `0 tarjetas detectadas en esta página (racha vacía ${adapter.displayName}: ${nextStreak}/3) | title="${pageTitle}" | url=${page.url()}`,
               );
             }
-            if (consecutiveEmptyPages >= 3) {
+            if (nextStreak >= 3) {
               const alert =
                 softBlock ??
-                `3 páginas seguidas con 0 tarjetas en ${adapter.displayName}: posible bloqueo o cambio de DOM.`;
-              if (this.config.env.HEADLESS) {
-                throw new AppError('PORTAL_SELECTOR_EMPTY', alert);
-              }
+                `3 páginas seguidas con 0 tarjetas en ${adapter.displayName} (title="${pageTitle}"): omitiendo este portal por el resto del ciclo y continuando con los demás.`;
+              this.logger.warn('Guard', alert);
+              this.storage.logEvent('warn', alert, 'PORTAL_SELECTOR_EMPTY', runId);
               await this.telegram.notifyInterventionNeeded(adapter.displayName, alert);
-              const reply = await this.waitForResume(
-                `\n⚠️  [Guard] ${alert}\n   Revisá Chrome y presioná [ENTER] para seguir o 's' para cancelar: `,
-              );
-              if (reply.toLowerCase() === 's') {
-                this.storage.finishRun(runId, 'cancelled', stats);
-                return { runId, mode, ...stats };
-              }
-              consecutiveEmptyPages = 0;
+              blockedPortals.add(search.portal);
             }
             break;
           }
 
-          consecutiveEmptyPages = 0;
+          emptyStreakByPortal.set(search.portal, 0);
 
           // Guardar URL de la página actual del listado antes de abrir detalles individuales
           const listPageUrl = page.url();

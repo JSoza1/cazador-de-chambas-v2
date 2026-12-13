@@ -153,9 +153,10 @@ Cuando confirmes que quedó logueado y funcionando correctamente:
 1. En Dokploy → **Environment** cambiá:
    ```env
    ENABLE_VNC=false
-   HEADLESS=true
+   HEADLESS=false
    ```
-2. Tocá **Deploy** (o **Redeploy**) en Dokploy para recrear el contenedor con las nuevas variables *(un `Stop + Start` mantiene las variables anteriores)*. Con `ENABLE_VNC=false` no se inicia ningún proceso gráfico (`0 MB` de RAM extra) y Chromium se cierra automáticamente entre ciclos.
+   *(Con `ENABLE_VNC=false` y `HEADLESS=false`, el contenedor arranca solo una pantalla virtual mínima `Xvfb` de ~15 MB sin VNC ni puertos abiertos, evitando los rechazos `403 Forbidden` que algunos WAF aplican a navegadores `--headless`. Si ambos portales te aceptan `HEADLESS=true`, también podés usarlo).*
+2. Tocá **Deploy** (o **Redeploy**) en Dokploy para recrear el contenedor con las nuevas variables *(un `Stop + Start` mantiene las variables anteriores)*. Chromium se cierra automáticamente entre ciclos para liberar RAM.
 
 > **Convivencia Local vs VPS:** si querés hacer pruebas en tu PC local usando el **mismo** bot de Telegram, presioná **Stop** en Dokploy primero para evitar conflictos de polling (`409 Conflict`) o sesiones simultáneas desde dos IPs distintas. Cuando termines, hacé `git push` y volvé a iniciar el servicio en Dokploy.
 

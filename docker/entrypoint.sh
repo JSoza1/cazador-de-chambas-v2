@@ -67,8 +67,22 @@ if [ "${ENABLE_VNC:-false}" = "true" ]; then
   VNC_PIDS+=("$!")
 
   echo "[Entrypoint] noVNC activo en puerto interno 6080 (/vnc.html). Accedé mediante túnel SSH seguro."
+elif [ "${HEADLESS:-true}" = "false" ]; then
+  echo "[Entrypoint] ENABLE_VNC=false + HEADLESS=false -> iniciando solo Xvfb liviano (sin VNC ni puertos abiertos)..."
+
+  export DISPLAY=":99"
+  RESOLUTION="${VNC_RESOLUTION:-1366x768x24}"
+  Xvfb "$DISPLAY" -screen 0 "$RESOLUTION" -nolisten tcp -ac >/tmp/xvfb.log 2>&1 &
+  VNC_PIDS+=("$!")
+
+  for _ in $(seq 1 20); do
+    if [ -S "/tmp/.X11-unix/X99" ]; then
+      break
+    fi
+    sleep 0.25
+  done
 else
-  echo "[Entrypoint] ENABLE_VNC=false -> modo ahorro de RAM (sin procesos gráficos X11/noVNC)."
+  echo "[Entrypoint] ENABLE_VNC=false + HEADLESS=true -> modo ahorro de RAM (sin procesos gráficos X11/noVNC)."
 fi
 
 exec node dist/main.js daemon
