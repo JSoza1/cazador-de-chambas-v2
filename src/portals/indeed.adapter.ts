@@ -42,7 +42,7 @@ const INDEED_SELECTORS = {
   externalApplyButton:
     'a:has-text("página de la empresa"), button:has-text("página de la empresa"), a:has-text("pagina de la empresa"), button:has-text("pagina de la empresa"), button:has-text("sitio web de la empresa"), a:has-text("sitio web de la empresa"), button:has-text("company site"), a:has-text("company site"), a[data-testid="indeedApplyButton-external"]',
   continueStepButton:
-    'button[data-testid="continue-button"], button:has-text("Continuar"), button:has-text("Siguiente"), button:has-text("Continue")',
+    'button[data-testid="continue-button"], button[class*="continueButton"], button:has-text("Continuar"), button:has-text("Continúa"), button:has-text("Siguiente"), button:has-text("Continue"), button:has-text("Revisar tu postulación"), button:has-text("Review your application"), [role="button"]:has-text("Continuar"), .ia-BasePage-footer button[type="submit"], .ia-BasePage-component button[type="submit"]',
   submitFormButton:
     'button[data-testid="submit-application-button"], button:has-text("Enviá tu postulación"), button:has-text("Enviar tu postulación"), button:has-text("Enviar postulación"), button:has-text("Submit your application"), button[data-testid="submit-button"]',
   appliedBadge:
@@ -553,7 +553,10 @@ export class IndeedAdapter implements JobPortalAdapter {
           if (earlyStop) return earlyStop;
         }
 
-        const submitBtn = applyPage.locator(INDEED_SELECTORS.submitFormButton).first();
+        const submitBtn = applyPage
+          .locator(INDEED_SELECTORS.submitFormButton)
+          .locator('visible=true')
+          .first();
         if (await submitBtn.isVisible().catch(() => false)) {
           if (mode === 'fill-and-pause') {
             const approved = await this.formFiller.confirmBeforeSubmit(job);
@@ -602,7 +605,10 @@ export class IndeedAdapter implements JobPortalAdapter {
           break;
         }
 
-        const continueBtn = applyPage.locator(INDEED_SELECTORS.continueStepButton).first();
+        const continueBtn = applyPage
+          .locator(INDEED_SELECTORS.continueStepButton)
+          .locator('visible=true')
+          .first();
         if (await continueBtn.isVisible().catch(() => false)) {
           await continueBtn.scrollIntoViewIfNeeded().catch(() => {});
           await this.browser.humanDelay(500, 1100);
@@ -626,9 +632,20 @@ export class IndeedAdapter implements JobPortalAdapter {
       // Seguridad estricta: SOLO marcar como enviada si se vio realmente la pantalla final de confirmación (`/post-apply` o cartel).
       if (!confirmed) {
         const currentStepUrl = applyPage.url();
+        const visibleButtons = await applyPage
+          .locator('button:visible, [role="button"]:visible')
+          .evaluateAll((els) =>
+            els
+              .map((el) => (el as HTMLElement).innerText?.replace(/\s+/g, ' ').trim())
+              .filter(Boolean)
+              .slice(0, 6),
+          )
+          .catch(() => []);
+        const buttonsInfo =
+          visibleButtons.length > 0 ? ` | botones visibles: [${visibleButtons.join(' | ')}]` : '';
         const reason = submittedClicked
-          ? `Se tocó Enviar pero no apareció la pantalla final de confirmación (URL actual: ${currentStepUrl}).`
-          : `No se completó el envío en SmartApply (URL actual: ${currentStepUrl}).`;
+          ? `Se tocó Enviar pero no apareció la pantalla final de confirmación (URL actual: ${currentStepUrl}${buttonsInfo}).`
+          : `No se completó el envío en SmartApply (URL actual: ${currentStepUrl}${buttonsInfo}).`;
         this.logger.warn('Indeed', reason);
         this.storage.updateApplication(appId, 'failed', stepsCompleted, {
           code: 'APPLY_VALIDATION_ERROR',
@@ -680,9 +697,24 @@ export class IndeedAdapter implements JobPortalAdapter {
       if (urlLower.includes('post-apply')) return;
 
       const hasAction =
-        (await applyPage.locator(INDEED_SELECTORS.submitFormButton).first().isVisible().catch(() => false)) ||
-        (await applyPage.locator(INDEED_SELECTORS.continueStepButton).first().isVisible().catch(() => false)) ||
-        (await applyPage.locator(INDEED_SELECTORS.appliedBadge).first().isVisible().catch(() => false)) ||
+        (await applyPage
+          .locator(INDEED_SELECTORS.submitFormButton)
+          .locator('visible=true')
+          .first()
+          .isVisible()
+          .catch(() => false)) ||
+        (await applyPage
+          .locator(INDEED_SELECTORS.continueStepButton)
+          .locator('visible=true')
+          .first()
+          .isVisible()
+          .catch(() => false)) ||
+        (await applyPage
+          .locator(INDEED_SELECTORS.appliedBadge)
+          .locator('visible=true')
+          .first()
+          .isVisible()
+          .catch(() => false)) ||
         (await this.checkAuthState(applyPage)) === 'challenge';
 
       if (hasAction) {
