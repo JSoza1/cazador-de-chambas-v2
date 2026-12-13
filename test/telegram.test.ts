@@ -119,6 +119,7 @@ describe('TelegramBotService + TelegramAgentService (Tool Calling)', () => {
       { update_id: 10, message: { message_id: 1, chat: { id: 999999 }, text: 'iniciar' } },
       { update_id: 11, message: { message_id: 2, chat: { id: 777777 }, text: 'sumá nestjs y programá 09:00 y 18:00' } },
       { update_id: 12, message: { message_id: 3, chat: { id: 777777 }, text: 'iniciar' } },
+      { update_id: 13, message: { message_id: 4, chat: { id: 777777 }, text: 'login bumeran' } },
     ];
 
     const mockTgFetch: FetchLike = (async (url: string | URL | Request) => {
@@ -140,10 +141,11 @@ describe('TelegramBotService + TelegramAgentService (Tool Calling)', () => {
     );
 
     const processed = await bot.pollOnce();
-    assert.equal(processed, 2);
+    assert.equal(processed, 3);
     assert.ok(config.loadKeywords().positive.includes('nestjs'));
     assert.ok(!config.loadKeywords().negative.includes('php'));
     assert.deepEqual(schedule.getSchedule().dailyTimes, ['09:00', '18:00']);
     assert.ok(bot.consumeRunRequest() !== null);
+    assert.deepEqual(bot.consumeLoginRequest(), { portal: 'bumeran' });
   });
 });

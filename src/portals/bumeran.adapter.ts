@@ -41,7 +41,7 @@ const BUMERAN_SELECTORS = {
 export class BumeranAdapter implements JobPortalAdapter {
   public readonly portal = 'bumeran' as const;
   public readonly displayName = 'Bumeran';
-  public readonly loginUrl = 'https://www.bumeran.com.ar/login';
+  public readonly loginUrl = 'https://www.bumeran.com.ar/';
   public readonly homeUrl = 'https://www.bumeran.com.ar/';
 
   constructor(

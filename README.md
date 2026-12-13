@@ -187,7 +187,7 @@ Cuando confirmes que quedó logueado y funcionando correctamente:
 
 Cuando corre en modo `daemon` con Telegram habilitado, podés hablarle en lenguaje natural incluso mientras está buscando:
 
-- **Control inmediato**: escribí `iniciar` para lanzar una búsqueda fuera de horario, o `detener` / `parar` para frenar la búsqueda actual dejando el agente en espera.
+- **Control inmediato**: escribí `iniciar` para lanzar una búsqueda fuera de horario, `detener` / `parar` para frenar la búsqueda actual, o `login computrabajo` / `login bumeran` / `login` para abrir la web del portal en Chrome/noVNC, iniciar sesión manualmente y guardar cookies (luego respondés `listo`).
 - **Filtros en vivo** *(aplican al pasar de página en la misma búsqueda)*:
   - *"Agregá nestjs a las buenas y sacá php de las malas"*
   - *"Mostrame las palabras negativas"*

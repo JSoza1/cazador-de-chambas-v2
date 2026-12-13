@@ -29,6 +29,7 @@ export class TelegramBotService implements OnApplicationShutdown {
   private stopRunRequested = false;
   private pendingRunRequest: ManualRunRequest | null = null;
   private pendingApplyRequest: { url: string; mode?: ApplyMode } | null = null;
+  private pendingLoginRequest: { portal: 'computrabajo' | 'bumeran' | 'all' } | null = null;
   private humanInterventionResolver: ((replyText: string) => void) | null = null;
 
   constructor(
@@ -68,6 +69,13 @@ export class TelegramBotService implements OnApplicationShutdown {
   consumeApplyRequest(): { url: string; mode?: ApplyMode } | null {
     const req = this.pendingApplyRequest;
     this.pendingApplyRequest = null;
+    return req;
+  }
+
+  /** Consume una solicitud de login manual disparada por Telegram (`login computrabajo`, `login bumeran` o `login`). */
+  consumeLoginRequest(): { portal: 'computrabajo' | 'bumeran' | 'all' } | null {
+    const req = this.pendingLoginRequest;
+    this.pendingLoginRequest = null;
     return req;
   }
 
@@ -331,6 +339,38 @@ export class TelegramBotService implements OnApplicationShutdown {
       return;
     }
 
+    // Atajo instantáneo para abrir login manual en Computrabajo y/o Bumeran desde Chrome/noVNC
+    if (
+      [
+        'login',
+        '/login',
+        'login computrabajo',
+        '/login computrabajo',
+        'login bumeran',
+        '/login bumeran',
+        'login boomeran',
+        '/login boomeran',
+      ].includes(lowerText)
+    ) {
+      if (this.isRunActive) {
+        await this.client.sendMessage(
+          '⏳ <b>Hay una búsqueda en curso.</b> Mandá <code>detener</code> primero y luego <code>login</code>.',
+        );
+        return;
+      }
+      const targetPortal: 'computrabajo' | 'bumeran' | 'all' = lowerText.includes('computrabajo')
+        ? 'computrabajo'
+        : lowerText.includes('bumeran') || lowerText.includes('boomeran')
+          ? 'bumeran'
+          : 'all';
+      this.pendingLoginRequest = { portal: targetPortal };
+      this.logger.info('Telegram', `[CMD] Login manual solicitado para: ${targetPortal}`);
+      await this.client.sendMessage(
+        `🔐 <b>Abriendo login (${targetPortal === 'all' ? 'Computrabajo y Bumeran' : targetPortal})...</b>`,
+      );
+      return;
+    }
+
     if (['/ayuda', '/help', '/comandos'].includes(lowerText)) {
       await this.client.sendMessage(
         [
@@ -339,6 +379,7 @@ export class TelegramBotService implements OnApplicationShutdown {
           'Podés hablarme en lenguaje natural, usar atajos o enviarme archivos adjuntos:',
           '• <i>"iniciar"</i> — fuerza una búsqueda inmediata.',
           '• <i>"detener"</i> — frena la búsqueda actual sin cerrar el agente.',
+          '• <i>"login computrabajo"</i> / <i>"login bumeran"</i> / <i>"login"</i> — abre la web en Chrome/noVNC para iniciar sesión y guardar cookies.',
           '• <i>"agregá nestjs a las buenas y sacá php de las malas"</i>',
           '• <i>"qué búsquedas tenés programadas?"</i>',
           '• <i>"programá la búsqueda para las 09:00 y 18:00"</i>',
@@ -392,6 +433,15 @@ export class TelegramBotService implements OnApplicationShutdown {
           return;
         }
         this.pendingApplyRequest = result.requestedApply;
+      }
+      if (result.requestedLogin) {
+        if (this.isRunActive) {
+          await this.client.sendMessage(
+            `${result.replyHtml}\n\n⏳ <b>Nota:</b> Hay una búsqueda en curso; mandá <code>detener</code> antes de iniciar sesión.`,
+          );
+          return;
+        }
+        this.pendingLoginRequest = result.requestedLogin;
       }
       await this.client.sendMessage(result.replyHtml);
     } catch (error) {

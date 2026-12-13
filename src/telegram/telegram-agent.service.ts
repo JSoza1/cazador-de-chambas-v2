@@ -55,6 +55,12 @@ const ToolCallSchema = z.discriminatedUnion('tool', [
       mode: z.enum(['fill-and-pause', 'auto-submit']).optional(),
     }),
   }),
+  z.object({
+    tool: z.literal('open_login'),
+    args: z.object({
+      portal: z.enum(['computrabajo', 'bumeran', 'all']).default('all'),
+    }),
+  }),
   z.object({ tool: z.literal('get_stats'), args: z.object({}).default({}) }),
 ]);
 
@@ -68,6 +74,7 @@ export interface AgentTurnResult {
   requestedRun: { triggered: boolean; mode?: ApplyMode };
   requestedStop: boolean;
   requestedApply: { url: string; mode?: ApplyMode } | null;
+  requestedLogin: { portal: 'computrabajo' | 'bumeran' | 'all' } | null;
 }
 
 /**
@@ -110,7 +117,8 @@ export class TelegramAgentService {
       '8. trigger_run: { "mode": "dry-run"|"fill-and-pause"|"auto-submit" (opcional) } — fuerza el inicio inmediato de una búsqueda no programada.',
       '9. stop_run: {} — detiene la búsqueda actualmente en curso sin apagar el agente.',
       '10. apply_url: { "url": "https://...", "mode": "auto-submit"|"fill-and-pause" (opcional — OMITILO salvo que el usuario pida explícitamente pausar antes de enviar) } — postula directamente a un enlace de Computrabajo o Bumeran.',
-      '11. get_stats: {} — consulta estadísticas de ofertas y postulaciones de hoy.',
+      '11. open_login: { "portal": "computrabajo"|"bumeran"|"all" } — abre la web del portal en Chrome/noVNC para que el usuario inicie sesión manualmente y quede guardada la cookie.',
+      '12. get_stats: {} — consulta estadísticas de ofertas y postulaciones de hoy.',
       '',
       'REGLAS:',
       '- Si preguntan si estás buscando ahora, respondé usando exactamente el "Estado actual en vivo".',
@@ -146,6 +154,7 @@ export class TelegramAgentService {
     const requestedRun: { triggered: boolean; mode?: ApplyMode } = { triggered: false };
     let requestedStop = false;
     let requestedApply: { url: string; mode?: ApplyMode } | null = null;
+    let requestedLogin: { portal: 'computrabajo' | 'bumeran' | 'all' } | null = null;
 
     for (const call of decision.toolCalls) {
       this.logger.info('TelegramAgent', `Ejecutando tool: ${call.tool}`);
@@ -277,6 +286,18 @@ export class TelegramAgentService {
           break;
         }
 
+        case 'open_login': {
+          requestedLogin = { portal: call.args.portal };
+          const label =
+            call.args.portal === 'all'
+              ? 'Computrabajo y Bumeran'
+              : call.args.portal === 'computrabajo'
+                ? 'Computrabajo'
+                : 'Bumeran';
+          executionOutputs.push(`🔐 <b>Abriendo login de ${label} en Chrome/noVNC...</b>`);
+          break;
+        }
+
         case 'get_stats': {
           const stats = this.storage.getStats();
           const statusLines = Object.entries(stats.jobsByStatus)
@@ -303,6 +324,7 @@ export class TelegramAgentService {
       requestedRun,
       requestedStop,
       requestedApply,
+      requestedLogin,
     };
   }
 }

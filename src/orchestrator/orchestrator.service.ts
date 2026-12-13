@@ -494,6 +494,51 @@ export class OrchestratorService {
   }
 
   /**
+   * Abre la web de Computrabajo y/o Bumeran en Chrome/noVNC para iniciar sesión manualmente
+   * y guardar cookies/sesión en el perfil persistente antes de lanzar postulaciones.
+   */
+  async loginPortal(target: 'computrabajo' | 'bumeran' | 'all'): Promise<void> {
+    if (this.config.env.HEADLESS) {
+      const msg =
+        'No se puede iniciar sesión en modo headless. Activá HEADLESS=false y ENABLE_VNC=true en Dokploy (o usá npm run start:visible en local) y volvé a mandar "login".';
+      this.logger.warn('Login', msg);
+      await this.telegram.notifyInterventionNeeded('Login', msg);
+      return;
+    }
+
+    const targets =
+      target === 'all' ? this.portals.listAdapters() : [this.portals.getAdapter(target)];
+
+    this.telegram.setRunActive(true);
+    try {
+      const page = await this.browser.open({ forceVisible: true });
+
+      for (const adapter of targets) {
+        this.telegram.setCurrentSearchName(`Login ${adapter.displayName}`);
+        this.logger.info('Login', `🔐 Abriendo ${adapter.displayName} (${adapter.loginUrl})...`);
+        await page.goto(adapter.loginUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+        await this.telegram.notifyInterventionNeeded(
+          `Login — ${adapter.displayName}`,
+          `Abrí ${adapter.loginUrl} en Chrome/noVNC.\n\nIniciá sesión manualmente en tu cuenta y cuando termines respondé "listo" acá para guardar la sesión.`,
+        );
+
+        await this.waitForResume(
+          `\n🔐 Iniciá sesión en ${adapter.displayName} en Chrome/noVNC y presioná [ENTER] (o respondé "listo" en Telegram)... `,
+        );
+
+        this.logger.success('Login', `Sesión guardada para ${adapter.displayName}.`);
+        await this.telegram.notifyInterventionNeeded(
+          `Login — ${adapter.displayName}`,
+          `✅ Sesión de ${adapter.displayName} guardada en el perfil persistente.`,
+        );
+      }
+    } finally {
+      this.telegram.setRunActive(false);
+    }
+  }
+
+  /**
    * Postula directamente a una URL puntual de Computrabajo o Bumeran ignorando filtros locales e IA.
    */
   async applyByUrl(rawUrl: string, mode: ApplyMode = 'fill-and-pause'): Promise<void> {

@@ -43,7 +43,7 @@ const CT_SELECTORS = {
 export class ComputrabajoAdapter implements JobPortalAdapter {
   public readonly portal = 'computrabajo' as const;
   public readonly displayName = 'Computrabajo';
-  public readonly loginUrl = 'https://candidato.ar.computrabajo.com/Acceso';
+  public readonly loginUrl = 'https://ar.computrabajo.com/';
   public readonly homeUrl = 'https://ar.computrabajo.com/';
 
   constructor(

@@ -330,6 +330,26 @@ async function bootstrap(): Promise<void> {
         let lastDailySlotKey: string | null = null;
 
         while (!stopRequested) {
+          const loginRequest = telegramBot.consumeLoginRequest();
+          if (loginRequest) {
+            try {
+              await orchestrator.loginPortal(loginRequest.portal);
+            } catch (loginError) {
+              const appErr = toAppError(loginError);
+              logger.error('Daemon', `Error en login: ${appErr.message}`, appErr.code);
+              await telegramBot.notifyInterventionNeeded('Login', `${appErr.code}: ${appErr.message}`);
+            } finally {
+              await browser.close();
+            }
+            if (!stopRequested) {
+              logger.info(
+                'Daemon',
+                `💤 Esperando próxima ejecución (${scheduleService.describeSchedule()}) o comando en Telegram...`,
+              );
+            }
+            continue;
+          }
+
           const applyRequest = telegramBot.consumeApplyRequest();
           if (applyRequest) {
             const effectiveMode =
