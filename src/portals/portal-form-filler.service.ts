@@ -472,6 +472,32 @@ export class PortalFormFillerService {
     return null;
   }
 
+  /**
+   * Si hay un visor activo (TTY local o Docker con `ENABLE_VNC=true`), pausa hasta 7 minutos
+   * para que el usuario resuelva un CAPTCHA en la pestaña abierta sin cerrarla.
+   * Si no hay visor activo (`ENABLE_VNC=false`), devuelve `'no_viewer'` de inmediato.
+   */
+  async waitForChallengeIfInteractive(
+    portalName: string,
+    jobTitle: string,
+  ): Promise<'resolved' | 'cancelled' | 'no_viewer'> {
+    const hasInteractiveViewer =
+      !this.config.env.HEADLESS && (process.stdin.isTTY || process.env.ENABLE_VNC === 'true');
+    if (!hasInteractiveViewer) {
+      return 'no_viewer';
+    }
+
+    const reason = `Se detectó un desafío/CAPTCHA durante la postulación de "${jobTitle}". Resolvélo en Chrome/noVNC y respondé "listo" para continuar (o "s" para omitir).`;
+    this.logger.warn(portalName, reason);
+    await this.telegram.notifyInterventionNeeded(portalName, reason);
+
+    const decision = await this.waitForHumanDecision(
+      `🛡️  [${portalName}] ${reason}\n` +
+        `   Presioná [ENTER] (o respondé "listo" en Telegram) cuando termines, o 's' para omitir: `,
+    );
+    return this.isCancelDecision(decision) ? 'cancelled' : 'resolved';
+  }
+
   /** Normaliza la respuesta humana para detectar si pidió cancelar o saltar la oferta actual. */
   private isCancelDecision(rawDecision: string): boolean {
     const normalized = rawDecision

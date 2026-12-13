@@ -445,9 +445,22 @@ export class IndeedAdapter implements JobPortalAdapter {
           return { status: 'submitted', stepsCompleted };
         }
 
-        // Si apareció un desafío Cloudflare durante la postulación, detener limpiamente sin evadirlo
+        // Si apareció un desafío Cloudflare/reCAPTCHA durante la postulación:
+        // con visor activo (VNC/TTY) espera al usuario manteniendo la pestaña abierta; sin visor corta limpio.
         const currentAuth = await this.checkAuthState(applyPage);
         if (currentAuth === 'challenge') {
+          const resolution = await this.formFiller.waitForChallengeIfInteractive(
+            'Indeed',
+            job.title,
+          );
+          if (resolution === 'cancelled') {
+            this.storage.updateApplication(appId, 'cancelled', stepsCompleted);
+            this.storage.updateJobStatus(job.jobKey, 'skipped', 'human');
+            return { status: 'cancelled', stepsCompleted };
+          }
+          if (resolution === 'resolved' && (await this.checkAuthState(applyPage)) !== 'challenge') {
+            continue;
+          }
           this.storage.updateApplication(appId, 'paused_human', stepsCompleted, {
             code: 'PORTAL_CHALLENGE',
             message: 'Indeed solicitó verificación humana durante la postulación.',
@@ -494,16 +507,30 @@ export class IndeedAdapter implements JobPortalAdapter {
           // Verificar que el reCAPTCHA invisible no haya escalado a un desafío visual tras el clic final
           const postSubmitAuth = await this.checkAuthState(applyPage);
           if (postSubmitAuth === 'challenge') {
-            this.storage.updateApplication(appId, 'paused_human', stepsCompleted, {
-              code: 'PORTAL_CHALLENGE',
-              message: 'Indeed solicitó verificación humana al enviar la postulación.',
-            });
-            return {
-              status: 'paused_human',
-              stepsCompleted,
-              errorCode: 'PORTAL_CHALLENGE',
-              errorMessage: 'Indeed solicitó verificación humana al enviar la postulación.',
-            };
+            const resolution = await this.formFiller.waitForChallengeIfInteractive(
+              'Indeed',
+              job.title,
+            );
+            if (resolution === 'cancelled') {
+              this.storage.updateApplication(appId, 'cancelled', stepsCompleted);
+              this.storage.updateJobStatus(job.jobKey, 'skipped', 'human');
+              return { status: 'cancelled', stepsCompleted };
+            }
+            if (
+              resolution !== 'resolved' ||
+              (await this.checkAuthState(applyPage)) === 'challenge'
+            ) {
+              this.storage.updateApplication(appId, 'paused_human', stepsCompleted, {
+                code: 'PORTAL_CHALLENGE',
+                message: 'Indeed solicitó verificación humana al enviar la postulación.',
+              });
+              return {
+                status: 'paused_human',
+                stepsCompleted,
+                errorCode: 'PORTAL_CHALLENGE',
+                errorMessage: 'Indeed solicitó verificación humana al enviar la postulación.',
+              };
+            }
           }
           break;
         }

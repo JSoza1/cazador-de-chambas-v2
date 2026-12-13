@@ -106,7 +106,7 @@ export class OrchestratorService {
         );
         if (!canContinueSearch) {
           await this.browser.close();
-          if (searchIndex + 1 < searches.length) {
+          if (searches.slice(searchIndex + 1).some((entry) => !blockedPortals.has(entry.portal))) {
             page = await this.browser.open();
           }
           continue;
@@ -131,7 +131,7 @@ export class OrchestratorService {
           );
           if (!canContinuePage) {
             await this.browser.close();
-            if (searchIndex + 1 < searches.length) {
+            if (searches.slice(searchIndex + 1).some((entry) => !blockedPortals.has(entry.portal))) {
               page = await this.browser.open();
             }
             break;
@@ -465,7 +465,7 @@ export class OrchestratorService {
               await this.telegram.notifyInterventionNeeded(adapter.displayName, challengeMsg);
               blockedPortals.add(search.portal);
               await this.browser.close();
-              if (searchIndex + 1 < searches.length) {
+              if (searches.slice(searchIndex + 1).some((entry) => !blockedPortals.has(entry.portal))) {
                 page = await this.browser.open();
               }
               break;
