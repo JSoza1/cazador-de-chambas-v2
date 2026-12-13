@@ -78,7 +78,7 @@ export class JobEvaluatorService {
         { role: 'user', content: userPrompt },
       ],
       JobEvaluationSchema,
-      { temperature: 0.15, maxTokens: 2500 },
+      { temperature: 0.15, maxTokens: 4500 },
     );
 
     const minScore = candidate.profile.decisionRules.minAiScore;
