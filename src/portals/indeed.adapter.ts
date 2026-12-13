@@ -35,12 +35,12 @@ const INDEED_SELECTORS = {
     '[data-testid="company-info-metadata"] a, [data-testid="inlineHeader-companyName"], [data-company-name="true"]',
   detailLocation:
     '[data-testid="inlineHeader-companyLocation"], [data-testid="job-location"], [data-testid="company-info-metadata"]',
-  /** Botón/enlace de postulación nativa dentro de Indeed (SmartApply). */
+  /** Botón/enlace de postulación nativa dentro de Indeed (SmartApply). Nunca matchea enlaces externos. */
   applyButton:
-    'a[data-testid="viewjob-indeed-apply"], [data-testid="primary-apply-action"] a:has-text("Postularse"), [data-testid="primary-apply-action"] button:has-text("Postularse"), #indeedApplyButton, button[id*="indeedApply"], a:has-text("Postularse mediante Indeed"), button:has-text("Postularse ahora"), button:has-text("Apply now")',
+    'a[data-testid="viewjob-indeed-apply"], #indeedApplyButton, button[id*="indeedApply"], a:has-text("Postularse mediante Indeed"), button:has-text("Postularse mediante Indeed"), button:has-text("Postularse ahora"), button:has-text("Apply now")',
   /** Botón que indica redirección externa a la web de la empresa (no se intenta automatizar). */
   externalApplyButton:
-    'button:has-text("sitio web de la empresa"), a:has-text("sitio web de la empresa"), button:has-text("company site"), a:has-text("company site")',
+    'a:has-text("página de la empresa"), button:has-text("página de la empresa"), a:has-text("pagina de la empresa"), button:has-text("pagina de la empresa"), button:has-text("sitio web de la empresa"), a:has-text("sitio web de la empresa"), button:has-text("company site"), a:has-text("company site"), a[data-testid="indeedApplyButton-external"]',
   continueStepButton:
     'button[data-testid="continue-button"], button:has-text("Continuar"), button:has-text("Siguiente"), button:has-text("Continue")',
   submitFormButton:
@@ -327,11 +327,18 @@ export class IndeedAdapter implements JobPortalAdapter {
     return this.extractCurrentDetail(page, portalJobId, cleanUrl, null, null, null);
   }
 
-  /** Avanza a la página siguiente de resultados en Indeed verificando que cambien las ofertas visibles. */
+  /**
+   * Avanza a la página siguiente de resultados en Indeed preservando los filtros originales
+   * (`fromage`, `iafilter`) por si Indeed los omite en el enlace de paginación.
+   */
   async goToNextPage(page: Page, _currentPageNumber: number): Promise<boolean> {
     const nextBtn = page.locator(INDEED_SELECTORS.nextPage).first();
     const visible = await nextBtn.isVisible().catch(() => false);
     if (!visible) return false;
+
+    const currentParsed = new URL(page.url());
+    const preservedFromage = currentParsed.searchParams.get('fromage');
+    const preservedIaFilter = currentParsed.searchParams.get('iafilter');
 
     const beforeSignature = await page
       .locator(INDEED_SELECTORS.cardLink)
@@ -343,10 +350,24 @@ export class IndeedAdapter implements JobPortalAdapter {
       )
       .catch(() => '');
 
-    await nextBtn.scrollIntoViewIfNeeded().catch(() => {});
-    await this.browser.humanDelay(1200, 2000);
-    await nextBtn.click().catch(() => {});
-    await this.browser.humanDelay(INDEED_PACING_MS.nextPageMin, INDEED_PACING_MS.nextPageMax);
+    const rawNextHref = await nextBtn.getAttribute('href').catch(() => null);
+    if (rawNextHref) {
+      const nextUrl = new URL(rawNextHref, currentParsed.origin);
+      if (preservedFromage && !nextUrl.searchParams.has('fromage')) {
+        nextUrl.searchParams.set('fromage', preservedFromage);
+      }
+      if (preservedIaFilter && !nextUrl.searchParams.has('iafilter')) {
+        nextUrl.searchParams.set('iafilter', preservedIaFilter);
+      }
+      await this.browser.humanDelay(1200, 2000);
+      await page.goto(nextUrl.toString(), { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await this.browser.humanDelay(INDEED_PACING_MS.nextPageMin, INDEED_PACING_MS.nextPageMax);
+    } else {
+      await nextBtn.scrollIntoViewIfNeeded().catch(() => {});
+      await this.browser.humanDelay(1200, 2000);
+      await nextBtn.click().catch(() => {});
+      await this.browser.humanDelay(INDEED_PACING_MS.nextPageMin, INDEED_PACING_MS.nextPageMax);
+    }
 
     const afterSignature = await page
       .locator(INDEED_SELECTORS.cardLink)
@@ -407,6 +428,7 @@ export class IndeedAdapter implements JobPortalAdapter {
 
     const appId = this.storage.createApplication(job.jobKey, 'indeed', runId, mode);
     let stepsCompleted = 0;
+    let submittedClicked = false;
     let applyPage: Page = page;
 
     try {
@@ -416,7 +438,7 @@ export class IndeedAdapter implements JobPortalAdapter {
       // En Indeed Argentina, `a[data-testid="viewjob-indeed-apply"]` abre SmartApply en una nueva pestaña.
       const popupPromise = page
         .context()
-        .waitForEvent('page', { timeout: 8000 })
+        .waitForEvent('page', { timeout: 10000 })
         .catch(() => null);
       await applyBtn.click();
       const newTab = await popupPromise;
@@ -424,7 +446,32 @@ export class IndeedAdapter implements JobPortalAdapter {
         applyPage = newTab;
         await applyPage.waitForLoadState('domcontentloaded', { timeout: 25000 }).catch(() => {});
       }
-      await this.browser.humanDelay(2200, 3400);
+
+      // Seguridad: si el botón abrió una web externa (fuera de indeed.com), nunca intentar automatizar ni marcar enviada.
+      const openedHost = (() => {
+        try {
+          return new URL(applyPage.url()).hostname.toLowerCase();
+        } catch {
+          return '';
+        }
+      })();
+      if (openedHost && !openedHost.includes('indeed.com')) {
+        const externalMsg = `La postulación redirigió a un sitio externo (${openedHost}). Se omite automatización.`;
+        this.logger.warn('Indeed', externalMsg);
+        this.storage.updateApplication(appId, 'failed', 0, {
+          code: 'APPLY_UNAVAILABLE',
+          message: externalMsg,
+        });
+        this.storage.updateJobStatus(job.jobKey, 'external_fit');
+        return {
+          status: 'failed',
+          stepsCompleted: 0,
+          errorCode: 'APPLY_UNAVAILABLE',
+          errorMessage: externalMsg,
+        };
+      }
+
+      await this.waitForSmartApplyStepReady(applyPage);
 
       for (let stepIndex = 1; stepIndex <= MAX_INDEED_APPLY_STEPS; stepIndex++) {
         // Verificar si Indeed mostró confirmación de envío
@@ -519,7 +566,8 @@ export class IndeedAdapter implements JobPortalAdapter {
           await submitBtn.scrollIntoViewIfNeeded().catch(() => {});
           await this.browser.humanDelay(500, 1100);
           await submitBtn.click();
-          await this.browser.humanDelay(2400, 3600);
+          submittedClicked = true;
+          await this.waitForPostApplyConfirmation(applyPage);
           stepsCompleted = stepIndex;
 
           // Verificar que el reCAPTCHA invisible no haya escalado a un desafío visual tras el clic final
@@ -549,6 +597,7 @@ export class IndeedAdapter implements JobPortalAdapter {
                 errorMessage: 'Indeed solicitó verificación humana al enviar la postulación.',
               };
             }
+            await this.waitForPostApplyConfirmation(applyPage);
           }
           break;
         }
@@ -558,8 +607,8 @@ export class IndeedAdapter implements JobPortalAdapter {
           await continueBtn.scrollIntoViewIfNeeded().catch(() => {});
           await this.browser.humanDelay(500, 1100);
           await continueBtn.click();
-          await this.browser.humanDelay(1800, 3000);
           stepsCompleted = stepIndex;
+          await this.waitForSmartApplyStepReady(applyPage);
           continue;
         }
 
@@ -574,12 +623,32 @@ export class IndeedAdapter implements JobPortalAdapter {
           .isVisible()
           .catch(() => false));
 
+      // Seguridad estricta: SOLO marcar como enviada si se vio realmente la pantalla final de confirmación (`/post-apply` o cartel).
+      if (!confirmed) {
+        const currentStepUrl = applyPage.url();
+        const reason = submittedClicked
+          ? `Se tocó Enviar pero no apareció la pantalla final de confirmación (URL actual: ${currentStepUrl}).`
+          : `No se completó el envío en SmartApply (URL actual: ${currentStepUrl}).`;
+        this.logger.warn('Indeed', reason);
+        this.storage.updateApplication(appId, 'failed', stepsCompleted, {
+          code: 'APPLY_VALIDATION_ERROR',
+          message: reason,
+        });
+        this.storage.updateJobStatus(job.jobKey, 'apply_failed');
+        return {
+          status: 'failed',
+          stepsCompleted,
+          errorCode: 'APPLY_VALIDATION_ERROR',
+          errorMessage: reason,
+        };
+      }
+
       stepsCompleted = Math.max(1, stepsCompleted);
       this.storage.updateApplication(appId, 'submitted', stepsCompleted);
       this.storage.updateJobStatus(job.jobKey, 'applied');
       this.logger.success(
         'Indeed',
-        `Postulación ENVIADA${confirmed ? ' (confirmada)' : ''}: "${job.title}" (${job.company ?? 'Empresa'})`,
+        `Postulación ENVIADA (confirmada): "${job.title}" (${job.company ?? 'Empresa'})`,
       );
       return { status: 'submitted', stepsCompleted };
     } catch (error) {
@@ -600,6 +669,40 @@ export class IndeedAdapter implements JobPortalAdapter {
       if (applyPage !== page && !applyPage.isClosed()) {
         await applyPage.close().catch(() => {});
       }
+    }
+  }
+
+  /** Espera a que SmartApply renderice el paso actual (botón Continuar, Enviar o confirmación) hasta ~9s. */
+  private async waitForSmartApplyStepReady(applyPage: Page): Promise<void> {
+    await this.browser.humanDelay(1600, 2400);
+    for (let attempt = 0; attempt < 14; attempt++) {
+      const urlLower = applyPage.url().toLowerCase();
+      if (urlLower.includes('post-apply')) return;
+
+      const hasAction =
+        (await applyPage.locator(INDEED_SELECTORS.submitFormButton).first().isVisible().catch(() => false)) ||
+        (await applyPage.locator(INDEED_SELECTORS.continueStepButton).first().isVisible().catch(() => false)) ||
+        (await applyPage.locator(INDEED_SELECTORS.appliedBadge).first().isVisible().catch(() => false)) ||
+        (await this.checkAuthState(applyPage)) === 'challenge';
+
+      if (hasAction) {
+        await this.browser.humanDelay(400, 800);
+        return;
+      }
+      await this.browser.humanDelay(450, 650);
+    }
+  }
+
+  /** Espera hasta ~9s la redirección a `/post-apply` o el cartel de confirmación tras enviar. */
+  private async waitForPostApplyConfirmation(applyPage: Page): Promise<void> {
+    await this.browser.humanDelay(1800, 2600);
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const confirmed =
+        applyPage.url().toLowerCase().includes('post-apply') ||
+        (await applyPage.locator(INDEED_SELECTORS.appliedBadge).first().isVisible().catch(() => false)) ||
+        (await this.checkAuthState(applyPage)) === 'challenge';
+      if (confirmed) return;
+      await this.browser.humanDelay(500, 700);
     }
   }
 

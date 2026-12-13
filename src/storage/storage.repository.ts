@@ -237,6 +237,21 @@ export class StorageRepository {
     return row.total;
   }
 
+  /**
+   * Resetea ofertas marcadas como `applied` o `apply_failed` de un portal puntual
+   * (vuelven a estado `new` y `reviewed_by='auto'`) para que el próximo ciclo vuelva a intentar postularlas.
+   */
+  resetPortalAppliedJobs(portal: PortalId): number {
+    const res = this.sqlite.db
+      .prepare(
+        `UPDATE jobs
+         SET status = 'new', reviewed_by = 'auto', last_seen_at = ?
+         WHERE portal = ? AND status IN ('applied', 'apply_failed')`,
+      )
+      .run(this.nowIso(), portal);
+    return Number(res.changes ?? 0);
+  }
+
   /** Crea un registro de postulación en progreso vinculado a la oferta y al portal. */
   createApplication(jobKey: string, portal: PortalId, runId: number | null, mode: string): number {
     const now = this.nowIso();

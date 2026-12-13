@@ -35,6 +35,10 @@ const ToolCallSchema = z.discriminatedUnion('tool', [
     tool: z.literal('toggle_portal'),
     args: z.object({ portal: PortalIdSchema, enabled: z.boolean() }),
   }),
+  z.object({
+    tool: z.literal('reset_portal_jobs'),
+    args: z.object({ portal: PortalIdSchema }),
+  }),
   z.object({ tool: z.literal('get_schedule'), args: z.object({}).default({}) }),
   z.object({
     tool: z.literal('set_schedule'),
@@ -119,6 +123,7 @@ export class TelegramAgentService {
       '5. toggle_search: { "searchId": "...", "enabled": true|false } — activa o desactiva una búsqueda puntual por ID.',
       '6. list_portals: {} — lista el estado actual (activo/inactivo) de cada portal (Computrabajo, Bumeran e Indeed). Usala cuando pregunten en qué sitios buscás o qué portales están activos.',
       '7. toggle_portal: { "portal": "computrabajo"|"bumeran"|"indeed", "enabled": true|false } — activa o desactiva TODAS las búsquedas de un portal entero (ej. "no busques en indeed", "volvé a buscar en indeed").',
+      '7b. reset_portal_jobs: { "portal": "computrabajo"|"bumeran"|"indeed" } — resetea en SQLite las ofertas marcadas como postuladas/fallidas de un portal para que vuelva a intentar postularlas en el próximo ciclo (ej. "reseteá las postulaciones de indeed").',
       '8. get_schedule: {} — consulta el horario/intervalo programado actual.',
       '9. set_schedule: { "mode": "daily_times"|"interval", "dailyTimes": ["09:00","18:00"], "intervalMinutes": 360 } — programa horarios fijos diarios (formato HH:MM 24h) o intervalo en minutos.',
       '10. trigger_run: { "mode": "dry-run"|"fill-and-pause"|"auto-submit" (opcional) } — fuerza el inicio inmediato de una búsqueda no programada.',
@@ -296,6 +301,19 @@ export class TelegramAgentService {
                 : `🔴 <b>${label} desactivado</b> (${matching.length}/${matching.length} búsquedas pausadas).`,
             );
           }
+          break;
+        }
+
+        case 'reset_portal_jobs': {
+          const resetCount = this.storage.resetPortalAppliedJobs(call.args.portal);
+          const portalLabels: Record<PortalId, string> = {
+            computrabajo: 'Computrabajo',
+            bumeran: 'Bumeran',
+            indeed: 'Indeed',
+          };
+          executionOutputs.push(
+            `♻️ <b>${portalLabels[call.args.portal]} reseteado:</b> ${resetCount} oferta(s) volvieron a estado pendiente para reintentar en la próxima búsqueda.`,
+          );
           break;
         }
 
