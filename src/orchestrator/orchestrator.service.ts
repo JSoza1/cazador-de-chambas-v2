@@ -115,9 +115,10 @@ export class OrchestratorService {
               this.logger.warn('Guard', softBlock);
               this.storage.logEvent('warn', softBlock, 'PORTAL_CHALLENGE', runId);
             } else {
+              const pageTitle = (await page.title().catch(() => '')).trim();
               this.logger.warn(
                 'Search',
-                `0 tarjetas detectadas en esta página (racha vacía: ${consecutiveEmptyPages}/3).`,
+                `0 tarjetas detectadas en esta página (racha vacía: ${consecutiveEmptyPages}/3) | title="${pageTitle}" | url=${page.url()}`,
               );
             }
             if (consecutiveEmptyPages >= 3) {

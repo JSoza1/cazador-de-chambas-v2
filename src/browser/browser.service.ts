@@ -49,9 +49,14 @@ export class BrowserService implements OnApplicationShutdown {
 
     this.context = await chromium.launchPersistentContext(profileDir, {
       headless,
-      viewport: null,
+      // En modo headless, usar Chromium completo (--headless=new) en vez de chrome-headless-shell
+      ...(headless ? { channel: 'chromium' } : {}),
+      viewport: headless ? { width: 1366, height: 768 } : null,
+      locale: 'es-AR',
+      timezoneId: process.env.TZ || 'America/Argentina/Buenos_Aires',
       args: [
         '--start-maximized',
+        '--window-size=1366,768',
         '--disable-blink-features=AutomationControlled',
         '--disable-gpu',
         '--disable-extensions',
