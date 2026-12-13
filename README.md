@@ -1,4 +1,4 @@
-# 🎯 Cazador de Chambas V2 — Agente de Búsqueda Laboral
+# 🎯 Cazador de Chambas V2 — Agente de Búsqueda
 
 **Cazador de Chambas** es un **agente autónomo modular** diseñado para buscar ofertas laborales en **Computrabajo** y **Bumeran**, razonar semánticamente su compatibilidad contra tu CV y tus reglas de carrera con IA, y ejecutar acciones reales en el navegador para completar postulaciones — todo orquestado desde un proceso standalone de **NestJS 11**, con memoria persistente en **SQLite nativo (`node:sqlite`)**, control conversacional por **Telegram (Tool Calling)** y despliegue listo para **local o VPS (Docker / Dokploy)**.
 
