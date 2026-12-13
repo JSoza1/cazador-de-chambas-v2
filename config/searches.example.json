@@ -31,6 +31,14 @@
       "url": "https://www.bumeran.com.ar/empleos-busqueda-full-stack.html?recientes=true",
       "enabled": true,
       "maxPages": 5
+    },
+    {
+      "id": "indeed-desarrollador-arg",
+      "portal": "indeed",
+      "name": "Indeed — Desarrollador (Postulación fácil, 14 días)",
+      "url": "https://ar.indeed.com/jobs?q=desarrollador&l=&fromage=14&iafilter=1",
+      "enabled": true,
+      "maxPages": 5
     }
   ]
 }

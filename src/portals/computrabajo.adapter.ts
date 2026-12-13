@@ -57,13 +57,26 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
   /** Verifica si hay desafío Cloudflare/CAPTCHA, falta de sesión o cookie activa en Computrabajo. */
   async checkAuthState(page: Page): Promise<PortalAuthState> {
     const currentUrl = page.url().toLowerCase();
+    const pageTitle = ((await page.title().catch(() => '')) || '').toLowerCase();
     const bodyText = ((await page.locator('body').innerText({ timeout: 3000 }).catch(() => '')) || '').toLowerCase();
 
+    const hasChallengeDom =
+      (await page
+        .locator('input[name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"], iframe[title="reCAPTCHA"]')
+        .first()
+        .isVisible()
+        .catch(() => false)) ||
+      (await page.locator('input[name="cf-turnstile-response"]').count().catch(() => 0)) > 0;
+    const isChallengeTitle = /^(un momento|just a moment|attention required)/i.test(pageTitle.trim());
+
     if (
-      /cloudflare|captcha|verify you are human|verifica que eres humano|just a moment|un momento/.test(
+      hasChallengeDom ||
+      isChallengeTitle ||
+      /verificación adicional requerida|verificacion adicional requerida|verify you are human|verifica que eres humano|verifique que es un ser humano|cloudflare ray id|tu id de ray/.test(
         bodyText,
       ) ||
-      currentUrl.includes('challenge')
+      currentUrl.includes('challenge') ||
+      currentUrl.includes('__cf_chl')
     ) {
       return 'challenge';
     }

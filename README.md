@@ -9,24 +9,24 @@
 ## ✨ Qué hace el agente
 
 - **🌐 Arquitectura multi-portal extensible**: incluye adaptadores dedicados para **Computrabajo**, **Bumeran** e **Indeed** bajo una interfaz común (`JobPortalAdapter`), lo que permite incorporar nuevos portales en el futuro sin modificar el orquestador ni el motor de IA.
-- **🧠 Razonamiento semántico contra tu perfil**: evalúa cada oferta contra tu CV (`private/cv.md`) y tus reglas estructuradas (`private/profile.json`: experiencia por tecnología, expectativas salariales multi-moneda `ARS`/`USD`/`EUR`, modalidad, zonas permitidas y *deal-breakers*), emitiendo puntaje (`0–100`) y justificación.
+- **🧠 Razonamiento semántico contra el perfil del candidato**: evalúa cada oferta contra el CV (`private/cv.md`) y las reglas estructuradas (`private/profile.json`: experiencia por tecnología, expectativas salariales multi-moneda `ARS`/`USD`/`EUR`, modalidad, zonas permitidas y *deal-breakers*), emitiendo puntaje (`0–100`) y justificación. Soporta jornadas **full-time, medio tiempo (part-time) y freelance/por horas** con escalado salarial proporcional automático.
 - **⚡ Pipeline en cascada (0 tokens desperdiciados)**:
   1. **Memoria persistente en SQLite**: deduplica por clave compuesta `portal:id` y omite ofertas ya evaluadas con la misma política (`policyHash`), descartadas o ya postuladas.
   2. **Filtro rápido de título**: aplica palabras positivas y negativas con límites Unicode exactos (soporta `.net`, `c#`, `c++`, `ux/ui` sin falsos positivos como `java` vs `javascript`).
-  3. **Filtro local de ubicación y modalidad**: descarta antes de abrir el detalle puestos presenciales o híbridos fuera de tus zonas permitidas.
+  3. **Filtro local de ubicación y modalidad**: descarta antes de abrir el detalle puestos presenciales o híbridos fuera de las zonas permitidas.
   4. **Filtro rápido de idioma**: descarta descripciones en idiomas excluidos antes de consultar al LLM.
   5. **Evaluación con IA**: solo se ejecuta sobre ofertas nuevas que superaron todos los filtros locales.
 - **🤖 Acciones en formularios dinámicos de postulación**:
-  - Soporta tanto postulación directa en un clic como formularios/modales con preguntas del empleador (`text`, `number`, `tel`, `email`, `textarea`, `select`, `radio`, `checkbox`, `file`).
-  - Combina razonamiento IA + caché de respuestas en SQLite (`answer_cache`) + validación estricta con **Zod 4**: devuelve cifras limpias en preguntas salariales/numéricas, deja en blanco campos opcionales sin dato y pide intervención humana por consola o Telegram detallando campos y opciones cuando falta un dato obligatorio.
+  - Soporta tanto postulación directa en un clic como formularios multi-paso (incluyendo **Indeed SmartApply** en pestaña secundaria con cierre automático al finalizar), preguntas del empleador (`text`, `number`, `tel`, `email`, `textarea`, `select`, `radio`, `checkbox`, `file`) y detección automática de ofertas con redirección a sitios externos de empresas (las notifica por Telegram sin intentar automatizarlas).
+  - Combina razonamiento IA + caché de respuestas en SQLite (`answer_cache`) + validación estricta con **Zod 4**: devuelve cifras limpias en preguntas salariales/numéricas (ajustándose inteligentemente al rango publicado y a jornadas part-time), evita resubir el CV si ya está cargado en la cuenta, confirma la pantalla final antes de marcar como enviada y solicita intervención humana cuando falta un dato obligatorio.
 - **🛡️ Modos progresivos y guardrails en vivo**:
   - `dry-run`: evalúa ofertas con IA sin abrir formularios ni postular.
   - `fill-and-pause`: completa preguntas con IA y pausa antes de enviar para confirmación manual.
   - `auto-submit`: postula automáticamente cuando la confianza es alta, respetando límites por búsqueda y por día.
   - **Gestión de memoria**: recicla Chromium al finalizar cada búsqueda para liberar la RAM acumulada por las SPA y cierra el navegador por completo entre ciclos.
 - **💬 Agente conversacional en Telegram (Tool Calling)**:
-  - Control remoto en lenguaje natural incluso durante una búsqueda: agregar/quitar/listar keywords (aplican al pasar de página), programar horarios fijos o intervalos, activar/desactivar búsquedas, consultar estadísticas por portal, postular a una URL puntual y frenar/disparar con `detener` o `iniciar`.
-  - **Carga remota y segura de `private/`**: si desplegás en un VPS sin archivos privados, el agente queda en espera y podés enviarle `cv.md`, `profile.json`, `searches.json`, `keywords.json` y tu `.pdf` como adjuntos en tu chat autorizado (validados con lista blanca, firma mágica PDF y Zod antes de guardarse).
+  - Control remoto en lenguaje natural incluso durante una búsqueda: agregar/quitar/listar keywords (aplican al pasar de página), activar/desactivar portales completos (`computrabajo`, `bumeran`, `indeed`), consultar portales activos, resetear ofertas fallidas/pendientes de un portal, programar horarios fijos o intervalos, consultar estadísticas por portal, postular a una URL puntual, abrir login manual y frenar/disparar con `detener` o `iniciar`.
+  - **Carga remota y segura de `private/`**: si se despliega en un VPS sin archivos privados, el agente queda en espera y permite enviar `cv.md`, `profile.json`, `searches.json`, `keywords.json` y el `.pdf` como adjuntos en el chat autorizado (validados con lista blanca, firma mágica PDF y Zod antes de guardarse).
 
 ---
 
@@ -99,7 +99,7 @@ npm run cli -- test-llm
 # (Opcional) Envía un mensaje de prueba a tu Telegram
 npm run cli -- test-telegram
 
-# Abre Chromium visible una sola vez para iniciar sesión en Computrabajo y Bumeran
+# Abre Chromium visible una sola vez para iniciar sesión en Computrabajo, Bumeran e Indeed
 npm run cli -- login
 
 # Arranca el agente continuo (auto-submit + Telegram)
@@ -145,8 +145,7 @@ Por seguridad, `docker-compose.yml` enlaza el puerto noVNC (`VNC_PORT`, por defe
    ```
    *(Si tu VPS usa un puerto SSH personalizado, agregá `-p <puerto_ssh>`).*
 2. Abrí en tu navegador local `http://localhost:6081/vnc.html` e ingresá tu `VNC_PASSWORD`.
-3. Cuando el agente detecte que falta iniciar sesión en Computrabajo o Bumeran, abrirá la pantalla de acceso en Chrome y te avisará por Telegram. Iniciá sesión (resolviendo 2FA/CAPTCHA si el portal lo solicita) y respondé **`listo`** en Telegram.
-4. Las sesiones quedarán guardadas en el volumen persistente y podrás ver al agente trabajar en vivo en noVNC.
+3. Cuando el agente detecte que falta iniciar sesión en Computrabajo, Bumeran o Indeed (o al enviar `login computrabajo` / `login bumeran` / `login indeed` por Telegram), abrirá la pantalla de acceso en Chrome y enviará un aviso por Telegram. Tras iniciar sesión manualmente (resolviendo 2FA/CAPTCHA si el portal lo solicita) y responder **`listo`** en Telegram, las sesiones quedarán guardadas en el volumen persistente.
 
 ### 4. Pasar a modo 24/7 con ahorro de RAM
 Cuando confirmes que quedó logueado y funcionando correctamente:
@@ -169,12 +168,12 @@ Cuando confirmes que quedó logueado y funcionando correctamente:
 | `npm run cli -- check-config` | Valida `.env`, CV, perfil, búsquedas multi-portal y keywords. |
 | `npm run cli -- test-llm` | Envía una prueba controlada al proveedor LLM y valida la salida JSON. |
 | `npm run cli -- test-telegram` | Envía un mensaje de prueba al chat de Telegram configurado en `.env`. |
-| `npm run cli -- login [computrabajo\|bumeran]` | Abre Chromium visible con perfil persistente para iniciar sesión en ambos portales (o en uno puntual). |
+| `npm run cli -- login [computrabajo\|bumeran\|indeed]` | Abre Chromium visible con perfil persistente para iniciar sesión en todos los portales o en uno puntual. |
 | `npm run cli -- run` | Ejecuta una búsqueda usando el `APPLY_MODE` configurado en `.env`. |
 | `npm run cli -- run --mode=dry-run` | Solo busca, filtra y evalúa ofertas con IA sin abrir formularios. |
 | `npm run cli -- run --mode=fill-and-pause` | Completa preguntas de postulación con IA y pausa antes de enviar para confirmación manual. |
 | `npm run cli -- run --mode=auto-submit` | Postula automáticamente cuando la confianza es alta (pausa si `needsHuman=true`). |
-| `npm run cli -- apply-url <url> [--mode=...]` | Abre una oferta puntual de Computrabajo o Bumeran ignorando filtros y ejecuta la postulación con IA. |
+| `npm run cli -- apply-url <url> [--mode=...]` | Abre una oferta puntual de Computrabajo, Bumeran o Indeed ignorando filtros y ejecuta la postulación con IA. |
 | `npm run cli -- inspect-dom <portal\|url>` | Inspecciona enlaces y botones visibles en vivo para diagnosticar o calibrar selectores. |
 | `npm run cli -- daemon [--mode=...] [--headless\|--visible]` | Corre ciclos automáticos según la programación activa (cerrando Chromium entre ciclos) escuchando Telegram en tiempo real. |
 | `npm run start` | Compila y arranca el agente completo en segundo plano (`--headless` + `--mode=auto-submit` + Telegram). |
@@ -188,7 +187,11 @@ Cuando confirmes que quedó logueado y funcionando correctamente:
 
 Cuando corre en modo `daemon` con Telegram habilitado, podés hablarle en lenguaje natural incluso mientras está buscando:
 
-- **Control inmediato**: escribí `iniciar` para lanzar una búsqueda fuera de horario, `detener` / `parar` para frenar la búsqueda actual, o `login computrabajo` / `login bumeran` / `login` para abrir la web del portal en Chrome/noVNC, iniciar sesión manualmente y guardar cookies (luego respondés `listo`).
+- **Control inmediato**: comandos `iniciar` para lanzar una búsqueda fuera de horario, `detener` / `parar` para frenar la búsqueda actual, o `login computrabajo` / `login bumeran` / `login indeed` / `login` para abrir la web del portal en Chrome/noVNC, iniciar sesión manualmente y guardar cookies (luego responder `listo`).
+- **Gestión de portales**:
+  - *"Qué portales están activos?"* / *"Por qué sitios buscás trabajo?"*
+  - *"No busques en indeed"* / *"Volvé a buscar en indeed"* (activa o desactiva todas las búsquedas de un portal persistiendo el cambio en `private/searches.json`).
+  - *"Reseteá las postulaciones de indeed"* (vuelve a poner en estado pendiente las ofertas marcadas como aplicadas o fallidas de ese portal).
 - **Filtros en vivo** *(aplican al pasar de página en la misma búsqueda)*:
   - *"Agregá nestjs a las buenas y sacá php de las malas"*
   - *"Mostrame las palabras negativas"*
@@ -196,8 +199,8 @@ Cuando corre en modo `daemon` con Telegram habilitado, podés hablarle en lengua
   - *"Programá la búsqueda para las 09:00, 14:00 y 19:00"*
   - *"Cambiá el intervalo a cada 4 horas"*
   - *"A qué hora estás programado?"*
-- **Postulación directa por enlace**: *"postulate a este enlace https://ar.computrabajo.com/..."* o *"postulate a https://www.bumeran.com.ar/..."*.
-- **Carga o actualización de `private/`**: adjuntá `cv.md`, `profile.json`, `searches.json`, `keywords.json` o tu `.pdf`.
+- **Postulación directa por enlace**: *"postulate a este enlace https://ar.computrabajo.com/..."*, *"postulate a https://www.bumeran.com.ar/..."* o *"postulate a https://ar.indeed.com/viewjob?jk=..."*.
+- **Carga o actualización de `private/`**: adjuntar `cv.md`, `profile.json`, `searches.json`, `keywords.json` o el `.pdf` directamente en el chat autorizado.
 - **Estado y estadísticas**: *"¿Estás buscando ahora?"*, *"Qué búsquedas tenés programadas?"*, *"Cómo venimos hoy?"*.
 
 ---
@@ -226,7 +229,7 @@ cazador-de-chambas-v2/
 │   ├── filter/                 # Detección de portal/ID y filtrado local rápido (título, ubicación/modalidad, idioma)
 │   ├── ai/                     # Cliente LLM OpenAI-compatible, evaluador de CV y razonador de formularios
 │   ├── browser/                # Gestión de Chromium persistente, limpieza de locks y pausas humanas
-│   ├── portals/                # Adaptadores de Computrabajo y Bumeran, registro y rellenador dinámico
+│   ├── portals/                # Adaptadores de Computrabajo, Bumeran e Indeed, registro y rellenador dinámico
 │   ├── telegram/               # Cliente Telegram, agente con Tool Calling, descarga de adjuntos y agenda
 │   └── orchestrator/           # Orquestación multi-portal, reciclaje de RAM, límites y guardrails
 └── test/                       # Suite de pruebas con node:test + tsx
@@ -240,12 +243,12 @@ La suite se ejecuta con `npm test` (o `npm run check` junto con typecheck, lint 
 
 | Archivo | Tipo | Qué verifica |
 | --- | --- | --- |
-| `test/rules-filter.test.ts` | **Unitario** | Detección de portal, extracción de IDs de Computrabajo/Bumeran, filtrado de títulos, ubicación/modalidad e idioma sin red ni DB. |
+| `test/rules-filter.test.ts` | **Unitario** | Detección de portal, extracción de IDs de Computrabajo/Bumeran/Indeed, normalización de URLs, filtrado de títulos, ubicación/modalidad e idioma sin red ni DB. |
 | `test/private-files.test.ts` | **Unitario + Integración (FS temporal + Mocks HTTP)** | Lista blanca de `private/`, bloqueo de *path traversal*, firma mágica PDF, validación Zod, sanitizado de tokens de Telegram y carga segura solo desde el chat autorizado. |
 | `test/storage.test.ts` | **Integración (SQLite `:memory:`)** | Claves compuestas `portal:id` sin colisiones, protección de estados aplicados/revisados, caché de respuestas y conteo diario. |
 | `test/ai-reasoning.test.ts` | **Unitario + Integración (Mocks HTTP + SQLite `:memory:`)** | Limpieza de bloques `<think>`/markdown, umbral `minAiScore` y razonamiento de formularios con `needsHuman`. |
-| `test/telegram.test.ts` | **Integración (Mocks HTTP + FS temporal + SQLite `:memory:`)** | Seguridad por `chat_id`, Tool Calling del agente, actualización de `keywords.json`, horarios y comando `iniciar`. |
-| `test/bootstrap.test.ts` | **Integración / Smoke (NestJS DI)** | Verifica que `AppModule` resuelve todo el grafo de inyección de dependencias y ambos adaptadores sin errores. |
+| `test/telegram.test.ts` | **Integración (Mocks HTTP + FS temporal + SQLite `:memory:`)** | Seguridad por `chat_id`, Tool Calling del agente (`keywords`, horarios, `toggle_portal`, `list_portals`), comandos `iniciar` y `login`. |
+| `test/bootstrap.test.ts` | **Integración / Smoke (NestJS DI)** | Verifica que `AppModule` resuelve todo el grafo de inyección de dependencias y los tres adaptadores (`computrabajo`, `bumeran`, `indeed`) sin errores. |
 
 > **Nota sobre E2E:** no se ejecutan tests E2E automáticos contra portales en vivo dentro de `npm test` para evitar tráfico automatizado innecesario sobre las cuentas. La validación en vivo se realiza de forma controlada con `npm run cli -- run --mode=dry-run` y `fill-and-pause`.
 
@@ -255,14 +258,14 @@ La suite se ejecuta con `npm test` (o `npm run check` junto con typecheck, lint 
 
 El agente **no intenta burlar ni resolver CAPTCHAs automáticamente**; en su lugar, combina **protección preventiva** con **detección activa y pausa segura** para que el usuario resuelva cualquier verificación sin romper el flujo:
 
-- **Detección en tiempo real**: al iniciar cada búsqueda y al paginar, verifica el estado de sesión de cada portal, desafíos de Cloudflare/CAPTCHA y avisos de límite temporal o actividad inusual.
+- **Detección en tiempo real sin falsos positivos**: al iniciar cada búsqueda, al paginar y durante los pasos de postulación, verifica el estado de sesión de cada portal, elementos DOM de desafíos reales (`cf-turnstile-response`, `iframe[title="reCAPTCHA"]`, `recaptcha/api2/bframe`), títulos de espera (`"Un momento…"` / `"Just a moment"`) y frases exactas de bloqueo, evitando confundirse con ofertas técnicas que mencionen Cloudflare o con textos legales del pie de página.
 - **Cómo actúa si aparece un CAPTCHA o vence la sesión**:
-  - **En modo visible (local con `HEADLESS=false` o VPS con `ENABLE_VNC=true` + `HEADLESS=false`)**: pausa la búsqueda sin cerrar Chromium, envía una alerta por Telegram y espera a que resuelvas el desafío manualmente en Chrome o noVNC. Al responder **`listo`** en Telegram (o presionar `[ENTER]` en consola), revalida la sesión y **reanuda exactamente donde quedó**.
-  - **En modo `headless` (24/7 sin ventana)**: detiene la búsqueda actual de forma limpia sin reintentar en bucle, registra el evento en SQLite (`PORTAL_CHALLENGE` / `PORTAL_AUTH_REQUIRED`) y te notifica por Telegram para que actives `ENABLE_VNC=true` + `HEADLESS=false` si necesitás intervenir.
+  - **Con visor activo (local visible con TTY o VPS con `ENABLE_VNC=true` + `HEADLESS=false`)**: pausa la operación manteniendo abierta la pestaña actual, envía una alerta por Telegram y espera hasta **7 minutos** a que el usuario resuelva el desafío manualmente en Chrome o noVNC y responda **`listo`** en Telegram (o presione `[ENTER]` en consola) para reanudar exactamente donde quedó.
+  - **En modo desatendido 24/7 (`ENABLE_VNC=false` en VPS o `HEADLESS=true`)**: no bloquea el ciclo completo ni reintenta en bucle; cierra Chromium, registra el evento en SQLite (`PORTAL_CHALLENGE` / `PORTAL_AUTH_REQUIRED`), notifica por Telegram, **omite solo ese portal por el resto del ciclo** y continúa normalmente con los demás portales.
 - **Guardrails preventivos**:
   - **Perfil real persistente de Chromium**: conserva cookies y red nativa del navegador sin alterar TLS ni inyectar cabeceras artificiales, limpiando locks huérfanos (`SingletonLock`) al reiniciar en Docker.
-  - **Ritmo humano y topes estrictos**: aplica pausas aleatorias entre interacciones (`MIN_ACTION_DELAY_MS` / `MAX_ACTION_DELAY_MS`) y límites configurables por búsqueda y por día (`MAX_APPLICATIONS_PER_RUN`, `MAX_APPLICATIONS_PER_DAY`).
-  - **Circuit breaker (freno automático)**: detiene la exploración ante 3 páginas vacías consecutivas o avisos de bloqueo suave, y marca el cierre manual de la ventana como cancelación limpia en SQLite.
+  - **Ritmo humano adaptativo y topes estrictos**: aplica pausas aleatorias entre interacciones (`MIN_ACTION_DELAY_MS` / `MAX_ACTION_DELAY_MS`), pausas conservadoras dedicadas para portales estrictos como Indeed (navegación en panel dividido sin recargas innecesarias y preservación de filtros de fecha al paginar) y límites configurables por búsqueda y por día (`MAX_APPLICATIONS_PER_RUN`, `MAX_APPLICATIONS_PER_DAY`).
+  - **Circuit breaker por portal**: ante 3 páginas vacías consecutivas o avisos de bloqueo suave, aísla únicamente al portal afectado y continúa con el resto del ciclo.
 
 ---
 
