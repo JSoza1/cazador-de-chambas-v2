@@ -49,9 +49,9 @@ const INDEED_SELECTORS = {
     ':is(span, div, p, h1, h2):has-text("Ya te postulaste"), :is(span, div, p, h1, h2):has-text("Postulación enviada"), :is(span, div, p, h1, h2):has-text("Se envió tu postulación"), :is(span, div, p):has-text("Applied")',
   accountMenu:
     'button#AccountMenu, [data-gnav-element-name="AccountMenu"], a[data-gnav-element-name="Myjobs"]',
-  /** Selectores estándar de desafíos Cloudflare Turnstile o reCAPTCHA escalado a puzzle visible. */
+  /** Selectores estándar de desafíos Cloudflare Turnstile o reCAPTCHA visual (checkbox/puzzle). */
   challengeDom:
-    'iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], iframe[src*="recaptcha/api2/bframe"], input[name="cf-turnstile-response"], #challenge-running, #challenge-stage, .cf-turnstile',
+    'iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], iframe[src*="recaptcha/api2/bframe"], iframe[title="reCAPTCHA"], input[name="cf-turnstile-response"], #challenge-running, #challenge-stage, .cf-turnstile',
   questionContainer:
     '.ia-BasePage-component:visible, .ia-BasePage-content:visible, main form:visible, [role="dialog"]:visible, [aria-modal="true"]:visible',
 } as const;
@@ -524,6 +524,8 @@ export class IndeedAdapter implements JobPortalAdapter {
         const lowerStepUrl = applyPage.url().toLowerCase();
         const isReviewStep = lowerStepUrl.includes('review-module');
         const isContactStep = lowerStepUrl.includes('contact-info-module');
+        const isResumeStep =
+          lowerStepUrl.includes('resume-module') || lowerStepUrl.includes('resume-selection');
         let skipFormFillerForStep = isReviewStep;
 
         // En contact-info-module Indeed suele pre-rellenar Nombre, Apellido y Teléfono; si ya están completos, avanzamos directo.
@@ -535,6 +537,20 @@ export class IndeedAdapter implements JobPortalAdapter {
             )
             .catch(() => false);
           if (!hasEmptyRequiredInput) {
+            skipFormFillerForStep = true;
+          }
+        }
+
+        // En resume-module, si ya hay un CV PDF cargado y seleccionado en la cuenta, no hace falta volver a subirlo.
+        if (isResumeStep) {
+          const hasExistingResume = await applyPage
+            .locator(
+              '[data-testid*="resume" i]:visible, .ia-Resume-card:visible, :is(div, span, p):has-text(".pdf"):visible',
+            )
+            .first()
+            .isVisible()
+            .catch(() => false);
+          if (hasExistingResume) {
             skipFormFillerForStep = true;
           }
         }
@@ -558,6 +574,34 @@ export class IndeedAdapter implements JobPortalAdapter {
           .locator('visible=true')
           .first();
         if (await submitBtn.isVisible().catch(() => false)) {
+          // Si el botón final está deshabilitado (típico cuando aparece el checkbox "No soy un robot" de reCAPTCHA),
+          // NO colgarse 30s intentando hacer clic: tratar como desafío humano (pausa si hay VNC, o corta limpio si no).
+          if (await submitBtn.isDisabled().catch(() => false)) {
+            const resolution = await this.formFiller.waitForChallengeIfInteractive(
+              'Indeed',
+              job.title,
+            );
+            if (resolution === 'cancelled') {
+              this.storage.updateApplication(appId, 'cancelled', stepsCompleted);
+              this.storage.updateJobStatus(job.jobKey, 'skipped', 'human');
+              return { status: 'cancelled', stepsCompleted };
+            }
+            if (resolution === 'resolved' && !(await submitBtn.isDisabled().catch(() => true))) {
+              // El usuario resolvió el reCAPTCHA y se habilitó el botón: continuamos al clic abajo
+            } else {
+              this.storage.updateApplication(appId, 'paused_human', stepsCompleted, {
+                code: 'PORTAL_CHALLENGE',
+                message: 'El botón "Enviá tu postulación" está deshabilitado por reCAPTCHA.',
+              });
+              return {
+                status: 'paused_human',
+                stepsCompleted,
+                errorCode: 'PORTAL_CHALLENGE',
+                errorMessage: 'El botón "Enviá tu postulación" está deshabilitado por reCAPTCHA.',
+              };
+            }
+          }
+
           if (mode === 'fill-and-pause') {
             const approved = await this.formFiller.confirmBeforeSubmit(job);
             if (!approved) {
