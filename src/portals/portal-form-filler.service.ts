@@ -105,7 +105,25 @@ export class PortalFormFillerService {
         fieldCounter += 1;
         const fieldKey = `s${stepIdx}_f${fieldCounter}`;
         const firstRadio = radios[0]!;
-        const groupBox = firstRadio.closest('fieldset, .question, .box_question, div') ?? firstRadio.parentElement;
+
+        // Priorizar <fieldset>, [role="radiogroup"] o el ancestro común que envuelve a TODOS los radios del grupo
+        // (evita quedarse atrapado en un <div> interno de la primera opción).
+        const findCommonAncestor = (): HTMLElement | null => {
+          let current: HTMLElement | null = firstRadio.parentElement;
+          while (current && current !== rootElement) {
+            if (radios.every((radioItem) => current!.contains(radioItem))) {
+              return current;
+            }
+            current = current.parentElement;
+          }
+          return firstRadio.parentElement;
+        };
+
+        const groupBox =
+          (firstRadio.closest('fieldset') as HTMLElement | null) ??
+          (firstRadio.closest('[role="radiogroup"]') as HTMLElement | null) ??
+          (firstRadio.closest('.ia-Questions-item, .question, .box_question') as HTMLElement | null) ??
+          findCommonAncestor();
         groupBox?.setAttribute('data-cazador-field', fieldKey);
 
         const options: string[] = [];
@@ -115,10 +133,12 @@ export class PortalFormFillerService {
             ? rootElement.querySelector<HTMLLabelElement>(
                 `label[for="${radio.id.replace(/"/g, '\\"')}"]`,
               )
-            : radio.closest('label');
+            : null;
+          const wrappingLabel = radio.closest('label') as HTMLLabelElement | null;
+          const clickableLabel = explicitLabel ?? wrappingLabel;
           const nextText = (radio.nextElementSibling as HTMLElement | null)?.innerText;
           const optionText = (
-            explicitLabel?.innerText ||
+            clickableLabel?.innerText ||
             nextText ||
             (radio.value && radio.value !== 'on' ? radio.value : '')
           )
@@ -128,16 +148,44 @@ export class PortalFormFillerService {
             const optionIdx = options.length;
             options.push(optionText);
             radio.setAttribute('data-cazador-radio-idx', String(optionIdx));
-            if (explicitLabel) {
-              explicitLabel.setAttribute('data-cazador-radio-click', String(optionIdx));
+            if (clickableLabel) {
+              clickableLabel.setAttribute('data-cazador-radio-click', String(optionIdx));
             }
             if (radio.checked) currentValue = optionText;
           }
         }
 
-        const legendEl = groupBox?.querySelector<HTMLElement>('legend, h3, h4, p');
+        // Extraer el enunciado real de la pregunta (nunca confundirlo con el texto de la primera opción)
+        const optionSetLower = new Set(options.map((opt) => opt.toLowerCase()));
+        const isDistinctQuestion = (text: string | undefined | null): string | null => {
+          const cleaned = text?.replace(/\s+/g, ' ').trim() ?? '';
+          if (cleaned.length < 3) return null;
+          if (optionSetLower.has(cleaned.toLowerCase())) return null;
+          return cleaned;
+        };
+
+        const labelledById = groupBox?.getAttribute('aria-labelledby');
+        const labelledByText = labelledById
+          ? labelledById
+              .split(/\s+/)
+              .map((id) => document.getElementById(id)?.innerText ?? '')
+              .join(' ')
+          : '';
+
+        const legendText = groupBox?.querySelector<HTMLElement>('legend')?.innerText;
+        const headingText = groupBox?.querySelector<HTMLElement>('h2, h3, h4, p')?.innerText;
+        const prevSiblingText = (groupBox?.previousElementSibling as HTMLElement | null)?.innerText;
+        const parentLegendText = groupBox?.parentElement?.querySelector<HTMLElement>(
+          'legend, label, h2, h3, h4, p',
+        )?.innerText;
+
         const label =
-          legendEl?.innerText?.replace(/\s+/g, ' ').trim() ||
+          isDistinctQuestion(legendText) ||
+          isDistinctQuestion(labelledByText) ||
+          isDistinctQuestion(headingText) ||
+          isDistinctQuestion(prevSiblingText) ||
+          isDistinctQuestion(parentLegendText) ||
+          isDistinctQuestion(groupBox?.getAttribute('aria-label')) ||
           findLabel(firstRadio) ||
           'Opción requerida';
 
@@ -145,7 +193,10 @@ export class PortalFormFillerService {
           fieldKey,
           type: 'radio',
           label,
-          required: radios.some((r) => r.required) || label.includes('*'),
+          required:
+            radios.some((r) => r.required || r.getAttribute('aria-required') === 'true') ||
+            groupBox?.getAttribute('aria-required') === 'true' ||
+            label.includes('*'),
           options,
           currentValue: currentValue || undefined,
         });
