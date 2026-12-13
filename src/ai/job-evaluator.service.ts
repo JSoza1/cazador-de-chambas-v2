@@ -26,7 +26,7 @@ export interface JobContext {
 }
 
 /**
- * Evalúa semánticamente una oferta de Computrabajo o Bumeran contra el CV y el perfil del candidato.
+ * Evalúa semánticamente una oferta de Computrabajo, Bumeran o Indeed contra el CV y el perfil del candidato.
  */
 @Injectable()
 export class JobEvaluatorService {
@@ -38,12 +38,13 @@ export class JobEvaluatorService {
    */
   async evaluate(job: JobContext, candidate: CandidateBundle): Promise<JobEvaluation> {
     const systemPrompt = [
-      'Eres un selector técnico estricto que evalúa si una oferta laboral de Computrabajo o Bumeran es compatible con el CV y las reglas de un candidato.',
+      'Eres un selector técnico estricto que evalúa si una oferta laboral de Computrabajo, Bumeran o Indeed es compatible con el CV y las reglas de un candidato.',
       'REGLAS:',
       '1. Analizá años de experiencia obligatorios, stack principal, nivel de inglés, modalidad (remoto/híbrido/presencial), ubicación y expectativas salariales.',
+      '1b. JORNADA Y SALARIO PROPORCIONAL: el candidato acepta full-time, medio tiempo (part-time) y freelance/por horas. Las expectativas salariales del perfil (`min` / `desired`) son referencia full-time mensual (~160 hs/mes). Si la oferta es medio tiempo (part-time, ~20 hs/sem), escalá proporcionalmente al 50% del mínimo; si es por hora, multiplicá por ~160 hs equivalentes (o su proporción). Si no menciona salario, no penalices.',
       '2. Si la oferta viola algún dealBreaker del candidato (ej. stack completamente ajeno, inglés fluido obligatorio, modalidad presencial/híbrida fuera de sus zonas permitidas sin relocalización), devolvé fit=false y explicá en dealBreakerTriggered.',
       '3. Sé realista pero justo: no descartes por tecnologías "deseables/nice to have" si cumple el núcleo del puesto.',
-      '4. Respondé ÚNICAMENTE con JSON válido con esta estructura exacta:',
+      '4. Sé directo y conciso: no hagas análisis extensos antes del JSON. Respondé ÚNICAMENTE con JSON válido con esta estructura exacta:',
       '{',
       '  "fit": boolean,',
       '  "score": number (0 a 100),',
@@ -59,7 +60,7 @@ export class JobEvaluatorService {
       JSON.stringify(candidate.profile, null, 2),
       '',
       '=== CV DEL CANDIDATO ===',
-      candidate.cvText.slice(0, 6000),
+      candidate.cvText.slice(0, 4500),
       '',
       '=== OFERTA A EVALUAR ===',
       `Portal: ${job.portal}`,
@@ -68,7 +69,7 @@ export class JobEvaluatorService {
       `Ubicación / Modalidad: ${job.location ?? 'No especificada'}`,
       '',
       'Descripción:',
-      job.description.slice(0, 8000),
+      job.description.slice(0, 5000),
     ].join('\n');
 
     const result = await this.llm.completeJson(
@@ -77,7 +78,7 @@ export class JobEvaluatorService {
         { role: 'user', content: userPrompt },
       ],
       JobEvaluationSchema,
-      { temperature: 0.15 },
+      { temperature: 0.15, maxTokens: 2500 },
     );
 
     const minScore = candidate.profile.decisionRules.minAiScore;

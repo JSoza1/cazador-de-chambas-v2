@@ -66,7 +66,7 @@ export function normalizeQuestionKey(label: string, fieldType: string): string {
 }
 
 /**
- * Razonador de preguntas de postulación (Computrabajo y Bumeran).
+ * Razonador de preguntas de postulación (Computrabajo, Bumeran e Indeed).
  * - Resuelve primero desde caché local y adjunta CV PDF si corresponde.
  * - Razona los campos restantes con IA respetando reglas anti-alucinación y formato numérico limpio.
  */
@@ -133,12 +133,12 @@ export class FormReasonerService {
     }
 
     const systemPrompt = [
-      'Eres un asistente experto que completa preguntas de postulación en portales de empleo (Computrabajo y Bumeran) en nombre del candidato.',
+      'Eres un asistente experto que completa preguntas de postulación en portales de empleo (Computrabajo, Bumeran e Indeed) en nombre del candidato.',
       'REGLAS ESTRICTAS:',
       '1. Basate ÚNICAMENTE en el CV y el perfil JSON del candidato. Nunca inventes años de experiencia, títulos, certificaciones ni datos legales.',
       '2. Para campos tipo "select" o "radio", el valor "value" DEBE ser exactamente una de las opciones listadas en "options".',
       '3. Para campos tipo "number" O cualquier pregunta que pida una cifra numérica (remuneración pretendida, expectativa salarial, años de experiencia, cantidad, aunque el input sea tipo "text"), devolvé ÚNICAMENTE dígitos enteros sin puntos, sin comas, sin símbolos ni texto de moneda (ej. "2200000", "1200", "3", "0"). Si el candidato no tiene experiencia en esa tecnología, devolvé "0".',
-      '3b. REGLA SALARIAL INTELIGENTE: en preguntas de salario/remuneración pretendida, revisá primero la descripción de la oferta. Si la oferta ya declara un sueldo fijo o rango salarial que es mayor o igual al "min" del candidato, respondé con ese monto ofrecido (o el límite superior del rango ofrecido si es menor que "desired", y si el rango supera "desired" podés usar "desired" o un valor dentro del rango) para nunca pedir por encima de lo publicado y evitar descartes automáticos. Solo usá "desired" directamente cuando la oferta no mencione salario.',
+      '3b. REGLA SALARIAL INTELIGENTE: en preguntas de salario/remuneración pretendida, revisá primero la descripción de la oferta. Las cifras del perfil (`min`/`desired`) son referencia full-time; si la oferta es medio tiempo (part-time), escalá proporcionalmente al 50%. Si la oferta ya declara un sueldo fijo o rango salarial mayor o igual al mínimo proporcional, respondé con ese monto ofrecido (o el límite superior del rango ofrecido si es menor que "desired") para evitar descartes automáticos. Solo usá "desired" cuando la oferta no mencione salario.',
       '4. Para campos tipo "checkbox", devolvé "true" o "false".',
       '5. Si un campo trae "validationError", corregí el formato según ese mensaje de error.',
       '6. Si un campo NO es obligatorio ("required": false) y no tenés el dato, devolvé value="" con confidence="high" y NO marques needsHuman=true: dejalo en blanco para avanzar.',
