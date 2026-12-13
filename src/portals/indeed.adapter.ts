@@ -118,10 +118,11 @@ export class IndeedAdapter implements JobPortalAdapter {
       (await page.locator('input[name="cf-turnstile-response"]').count().catch(() => 0)) > 0;
 
     // 2. Detección por texto/URL en español e inglés ("Verificación adicional requerida", "ID de Ray", etc.)
+    // Nota: evitar el genérico "captcha" porque el footer legal de SmartApply dice "protegido por reCAPTCHA".
     if (
       hasChallengeDom ||
       hasTurnstileInput ||
-      /verificación adicional requerida|verificacion adicional requerida|additional verification required|verifique que es un ser humano|verify you are human|cloudflare|id de ray|ray id|just a moment|un momento|hcaptcha|turnstile|captcha/.test(
+      /verificación adicional requerida|verificacion adicional requerida|additional verification required|verifique que es un ser humano|verify you are human|cloudflare|id de ray|ray id|just a moment|un momento|hcaptcha|turnstile/.test(
         combinedText,
       ) ||
       currentUrl.includes('challenge') ||
@@ -473,9 +474,26 @@ export class IndeedAdapter implements JobPortalAdapter {
           };
         }
 
-        const isReviewStep = applyPage.url().toLowerCase().includes('review-module');
+        const lowerStepUrl = applyPage.url().toLowerCase();
+        const isReviewStep = lowerStepUrl.includes('review-module');
+        const isContactStep = lowerStepUrl.includes('contact-info-module');
+        let skipFormFillerForStep = isReviewStep;
+
+        // En contact-info-module Indeed suele pre-rellenar Nombre, Apellido y Teléfono; si ya están completos, avanzamos directo.
+        if (isContactStep) {
+          const hasEmptyRequiredInput = await applyPage
+            .locator('.ia-BasePage-component input[required]:visible')
+            .evaluateAll((inputs) =>
+              inputs.some((el) => !(el as HTMLInputElement).value?.trim()),
+            )
+            .catch(() => false);
+          if (!hasEmptyRequiredInput) {
+            skipFormFillerForStep = true;
+          }
+        }
+
         const formContainer = applyPage.locator(INDEED_SELECTORS.questionContainer).first();
-        if (!isReviewStep && (await formContainer.isVisible().catch(() => false))) {
+        if (!skipFormFillerForStep && (await formContainer.isVisible().catch(() => false))) {
           const earlyStop = await this.formFiller.fillAndResolveStep({
             page: applyPage,
             container: formContainer,
