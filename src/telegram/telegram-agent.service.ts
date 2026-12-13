@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { LlmClient } from '../ai/llm.client.js';
-import type { ApplyMode } from '../common/config.schema.js';
+import { type ApplyMode, type PortalId, PortalIdSchema } from '../common/config.schema.js';
 import { ConfigService } from '../common/config.service.js';
 import { ConsoleLoggerService } from '../common/logger.js';
 import { StorageRepository } from '../storage/storage.repository.js';
@@ -29,6 +29,11 @@ const ToolCallSchema = z.discriminatedUnion('tool', [
   z.object({
     tool: z.literal('toggle_search'),
     args: z.object({ searchId: z.string().min(1), enabled: z.boolean() }),
+  }),
+  z.object({ tool: z.literal('list_portals'), args: z.object({}).default({}) }),
+  z.object({
+    tool: z.literal('toggle_portal'),
+    args: z.object({ portal: PortalIdSchema, enabled: z.boolean() }),
   }),
   z.object({ tool: z.literal('get_schedule'), args: z.object({}).default({}) }),
   z.object({
@@ -58,7 +63,7 @@ const ToolCallSchema = z.discriminatedUnion('tool', [
   z.object({
     tool: z.literal('open_login'),
     args: z.object({
-      portal: z.enum(['computrabajo', 'bumeran', 'all']).default('all'),
+      portal: z.enum(['computrabajo', 'bumeran', 'indeed', 'all']).default('all'),
     }),
   }),
   z.object({ tool: z.literal('get_stats'), args: z.object({}).default({}) }),
@@ -74,12 +79,12 @@ export interface AgentTurnResult {
   requestedRun: { triggered: boolean; mode?: ApplyMode };
   requestedStop: boolean;
   requestedApply: { url: string; mode?: ApplyMode } | null;
-  requestedLogin: { portal: 'computrabajo' | 'bumeran' | 'all' } | null;
+  requestedLogin: { portal: PortalId | 'all' } | null;
 }
 
 /**
  * Agente conversacional de Telegram basado en Tool Calling con IA.
- * Permite gestionar filtros, búsquedas de Computrabajo/Bumeran, horarios y postulaciones en lenguaje natural.
+ * Permite gestionar filtros, búsquedas de Computrabajo/Bumeran/Indeed, horarios y postulaciones en lenguaje natural.
  */
 @Injectable()
 export class TelegramAgentService {
@@ -104,26 +109,28 @@ export class TelegramAgentService {
     const localTime = new Date().toLocaleTimeString('es-AR', { hour12: false });
 
     const systemPrompt = [
-      'Eres Cazador de Chambas, el agente buscador de empleos en Computrabajo y Bumeran. Si te preguntan quién sos, presentate como Cazador de Chambas, el agente buscador de empleos en Computrabajo y Bumeran. Hablás en español claro, directo y profesional (evitá muletillas exageradas como "Che").',
+      'Eres Cazador de Chambas, el agente buscador de empleos en Computrabajo, Bumeran e Indeed. Si te preguntan quién sos, presentate como Cazador de Chambas, el agente buscador de empleos en Computrabajo, Bumeran e Indeed. Hablás en español claro, directo y profesional (evitá muletillas exageradas como "Che").',
       'Tenés acceso a herramientas (toolCalls) para gestionar las búsquedas laborales.',
       'Herramientas disponibles:',
       '1. add_keyword: { "bucket": "positive"|"negative"|"language", "term": "..." } — suma una palabra/frase al filtro.',
       '2. remove_keyword: { "bucket": "positive"|"negative"|"language", "term": "..." } — quita una palabra/frase del filtro.',
       '3. list_keywords: { "bucket": "positive"|"negative"|"language"|"all" } — lista las palabras configuradas.',
-      '4. list_searches: {} — lista las búsquedas de Computrabajo y Bumeran configuradas.',
-      '5. toggle_search: { "searchId": "...", "enabled": true|false } — activa o desactiva una búsqueda por ID.',
-      '6. get_schedule: {} — consulta el horario/intervalo programado actual.',
-      '7. set_schedule: { "mode": "daily_times"|"interval", "dailyTimes": ["09:00","18:00"], "intervalMinutes": 360 } — programa horarios fijos diarios (formato HH:MM 24h) o intervalo en minutos.',
-      '8. trigger_run: { "mode": "dry-run"|"fill-and-pause"|"auto-submit" (opcional) } — fuerza el inicio inmediato de una búsqueda no programada.',
-      '9. stop_run: {} — detiene la búsqueda actualmente en curso sin apagar el agente.',
-      '10. apply_url: { "url": "https://...", "mode": "auto-submit"|"fill-and-pause" (opcional — OMITILO salvo que el usuario pida explícitamente pausar antes de enviar) } — postula directamente a un enlace de Computrabajo o Bumeran.',
-      '11. open_login: { "portal": "computrabajo"|"bumeran"|"all" } — abre la web del portal en Chrome/noVNC para que el usuario inicie sesión manualmente y quede guardada la cookie.',
-      '12. get_stats: {} — consulta estadísticas de ofertas y postulaciones de hoy.',
+      '4. list_searches: {} — lista las búsquedas de Computrabajo, Bumeran e Indeed configuradas.',
+      '5. toggle_search: { "searchId": "...", "enabled": true|false } — activa o desactiva una búsqueda puntual por ID.',
+      '6. list_portals: {} — lista el estado actual (activo/inactivo) de cada portal (Computrabajo, Bumeran e Indeed). Usala cuando pregunten en qué sitios buscás o qué portales están activos.',
+      '7. toggle_portal: { "portal": "computrabajo"|"bumeran"|"indeed", "enabled": true|false } — activa o desactiva TODAS las búsquedas de un portal entero (ej. "no busques en indeed", "volvé a buscar en indeed").',
+      '8. get_schedule: {} — consulta el horario/intervalo programado actual.',
+      '9. set_schedule: { "mode": "daily_times"|"interval", "dailyTimes": ["09:00","18:00"], "intervalMinutes": 360 } — programa horarios fijos diarios (formato HH:MM 24h) o intervalo en minutos.',
+      '10. trigger_run: { "mode": "dry-run"|"fill-and-pause"|"auto-submit" (opcional) } — fuerza el inicio inmediato de una búsqueda no programada.',
+      '11. stop_run: {} — detiene la búsqueda actualmente en curso sin apagar el agente.',
+      '12. apply_url: { "url": "https://...", "mode": "auto-submit"|"fill-and-pause" (opcional — OMITILO salvo que el usuario pida explícitamente pausar antes de enviar) } — postula directamente a un enlace de Computrabajo, Bumeran o Indeed.',
+      '13. open_login: { "portal": "computrabajo"|"bumeran"|"indeed"|"all" } — abre la web del portal en Chrome/noVNC para que el usuario inicie sesión manualmente y quede guardada la cookie.',
+      '14. get_stats: {} — consulta estadísticas de ofertas y postulaciones de hoy.',
       '',
       'REGLAS:',
       '- Si preguntan si estás buscando ahora, respondé usando exactamente el "Estado actual en vivo".',
       '- Cuando uses apply_url, NUNCA digas "ya me postulé": decí que estás abriendo la oferta para iniciar la postulación y que avisás apenas termine.',
-      '- Nunca inventes listas ni estadísticas en "reply": cuando uses list_keywords, list_searches, get_schedule o get_stats, el sistema adjuntará los datos reales debajo, así que redactá "reply" como un encabezado breve en presente (ej. "Acá tenés las búsquedas configuradas:"), nunca como "te consulto y te digo".',
+      '- Nunca inventes listas ni estadísticas en "reply": cuando uses list_keywords, list_searches, list_portals, get_schedule o get_stats, el sistema adjuntará los datos reales debajo, así que redactá "reply" como un encabezado breve en presente (ej. "Acá tenés los portales configurados:"), nunca como "te consulto y te digo".',
       '- Respondé ÚNICAMENTE con un JSON válido:',
       '{ "toolCalls": [ { "tool": "...", "args": { ... } } ], "reply": "Respuesta corta y natural al usuario" }',
     ].join('\n');
@@ -154,7 +161,7 @@ export class TelegramAgentService {
     const requestedRun: { triggered: boolean; mode?: ApplyMode } = { triggered: false };
     let requestedStop = false;
     let requestedApply: { url: string; mode?: ApplyMode } | null = null;
-    let requestedLogin: { portal: 'computrabajo' | 'bumeran' | 'all' } | null = null;
+    let requestedLogin: { portal: PortalId | 'all' } | null = null;
 
     for (const call of decision.toolCalls) {
       this.logger.info('TelegramAgent', `Ejecutando tool: ${call.tool}`);
@@ -242,6 +249,56 @@ export class TelegramAgentService {
           break;
         }
 
+        case 'list_portals': {
+          const currentSearches = this.config.loadSearches();
+          const portalLabels: Record<PortalId, string> = {
+            computrabajo: 'Computrabajo',
+            bumeran: 'Bumeran',
+            indeed: 'Indeed',
+          };
+          const lines = PortalIdSchema.options.map((portalId) => {
+            const entries = currentSearches.filter((entry) => entry.portal === portalId);
+            const activeCount = entries.filter((entry) => entry.enabled).length;
+            const icon = activeCount > 0 ? '🟢' : '🔴';
+            const statusText =
+              entries.length === 0
+                ? 'SIN BÚSQUEDAS'
+                : activeCount > 0
+                  ? `ACTIVO (${activeCount}/${entries.length} búsquedas)`
+                  : `DESACTIVADO (0/${entries.length} búsquedas)`;
+            return `${icon} <b>${portalLabels[portalId]}</b> — ${statusText}`;
+          });
+          executionOutputs.push(`🌐 <b>Portales configurados:</b>\n${lines.join('\n')}`);
+          break;
+        }
+
+        case 'toggle_portal': {
+          const currentSearches = this.config.loadSearches();
+          const matching = currentSearches.filter((entry) => entry.portal === call.args.portal);
+          const portalLabels: Record<PortalId, string> = {
+            computrabajo: 'Computrabajo',
+            bumeran: 'Bumeran',
+            indeed: 'Indeed',
+          };
+          const label = portalLabels[call.args.portal];
+          if (matching.length === 0) {
+            executionOutputs.push(
+              `⚠️ No tenés búsquedas configuradas para <b>${label}</b> en <code>private/searches.json</code>.`,
+            );
+          } else {
+            for (const entry of matching) {
+              entry.enabled = call.args.enabled;
+            }
+            this.config.saveSearches(currentSearches);
+            executionOutputs.push(
+              call.args.enabled
+                ? `🟢 <b>${label} activado</b> (${matching.length}/${matching.length} búsquedas activas).`
+                : `🔴 <b>${label} desactivado</b> (${matching.length}/${matching.length} búsquedas pausadas).`,
+            );
+          }
+          break;
+        }
+
         case 'get_schedule': {
           executionOutputs.push(
             `⏰ <b>Programación actual:</b> ${escapeTelegramHtml(this.schedule.describeSchedule())}`,
@@ -290,10 +347,12 @@ export class TelegramAgentService {
           requestedLogin = { portal: call.args.portal };
           const label =
             call.args.portal === 'all'
-              ? 'Computrabajo y Bumeran'
+              ? 'Computrabajo, Bumeran e Indeed'
               : call.args.portal === 'computrabajo'
                 ? 'Computrabajo'
-                : 'Bumeran';
+                : call.args.portal === 'bumeran'
+                  ? 'Bumeran'
+                  : 'Indeed';
           executionOutputs.push(`🔐 <b>Abriendo login de ${label} en Chrome/noVNC...</b>`);
           break;
         }

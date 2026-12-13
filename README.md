@@ -1,6 +1,6 @@
 # 🎯 Cazador de Chambas V2 — Agente de Búsqueda
 
-**Cazador de Chambas** es un **agente autónomo modular** diseñado para buscar ofertas laborales en **Computrabajo** y **Bumeran**, razonar semánticamente su compatibilidad contra tu CV y tus reglas de carrera con IA, y ejecutar acciones reales en el navegador para completar postulaciones — todo orquestado desde un proceso standalone de **NestJS 11**, con memoria persistente en **SQLite nativo (`node:sqlite`)**, control conversacional por **Telegram (Tool Calling)** y despliegue listo para **local o VPS (Docker / Dokploy)**.
+**Cazador de Chambas** es un **agente autónomo modular** diseñado para buscar ofertas laborales en **Computrabajo**, **Bumeran** e **Indeed**, razonar semánticamente su compatibilidad contra tu CV y tus reglas de carrera con IA, y ejecutar acciones reales en el navegador para completar postulaciones — todo orquestado desde un proceso standalone de **NestJS 11**, con memoria persistente en **SQLite nativo (`node:sqlite`)**, control conversacional por **Telegram (Tool Calling)** y despliegue listo para **local o VPS (Docker / Dokploy)**.
 
 > Pensado para cualquier profesional que quiera automatizar su búsqueda laboral multi-portal con **arquitectura limpia**, **bajo consumo de tokens**, **seguridad por diseño** y **control total** desde consola o Telegram.
 
@@ -8,7 +8,7 @@
 
 ## ✨ Qué hace el agente
 
-- **🌐 Arquitectura multi-portal extensible**: incluye adaptadores dedicados para **Computrabajo** y **Bumeran** bajo una interfaz común (`JobPortalAdapter`), lo que permite incorporar nuevos portales en el futuro sin modificar el orquestador ni el motor de IA.
+- **🌐 Arquitectura multi-portal extensible**: incluye adaptadores dedicados para **Computrabajo**, **Bumeran** e **Indeed** bajo una interfaz común (`JobPortalAdapter`), lo que permite incorporar nuevos portales en el futuro sin modificar el orquestador ni el motor de IA.
 - **🧠 Razonamiento semántico contra tu perfil**: evalúa cada oferta contra tu CV (`private/cv.md`) y tus reglas estructuradas (`private/profile.json`: experiencia por tecnología, expectativas salariales multi-moneda `ARS`/`USD`/`EUR`, modalidad, zonas permitidas y *deal-breakers*), emitiendo puntaje (`0–100`) y justificación.
 - **⚡ Pipeline en cascada (0 tokens desperdiciados)**:
   1. **Memoria persistente en SQLite**: deduplica por clave compuesta `portal:id` y omite ofertas ya evaluadas con la misma política (`policyHash`), descartadas o ya postuladas.
@@ -84,7 +84,7 @@ La carpeta `private/` está excluida en `.gitignore` y `.dockerignore` para prot
 | --- | --- | --- |
 | `config/cv.example.md` | `private/cv.md` | Tu CV en texto/markdown que lee la IA para evaluar aptitud y responder formularios. |
 | `config/profile.example.json` | `private/profile.json` | Perfil estructurado (contacto, años por tecnología, salarios multi-moneda, disponibilidad, zonas permitidas y reglas). |
-| `config/searches.example.json` | `private/searches.json` | URLs de búsqueda configuradas por portal (`computrabajo` / `bumeran`) con tus filtros nativos. |
+| `config/searches.example.json` | `private/searches.json` | URLs de búsqueda configuradas por portal (`computrabajo` / `bumeran` / `indeed`) con tus filtros nativos. |
 | `config/keywords.example.json` | `private/keywords.json` | Listas editables de palabras positivas, negativas y filtro de idioma. |
 | *(opcional)* | `private/<tu-cv>.pdf` | Tu CV en PDF para adjuntar en formularios que lo soliciten (referenciado en `cvPdfPath` dentro de `profile.json`). |
 

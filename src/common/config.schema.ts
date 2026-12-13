@@ -3,7 +3,7 @@ import { z } from 'zod';
 /**
  * Portales de empleo soportados actualmente por Cazador de Chambas V2.
  */
-export const PortalIdSchema = z.enum(['computrabajo', 'bumeran']);
+export const PortalIdSchema = z.enum(['computrabajo', 'bumeran', 'indeed']);
 export type PortalId = z.infer<typeof PortalIdSchema>;
 
 export const ApplyModeSchema = z.enum(['dry-run', 'fill-and-pause', 'auto-submit']);

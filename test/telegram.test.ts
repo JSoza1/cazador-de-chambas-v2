@@ -70,6 +70,14 @@ describe('TelegramBotService + TelegramAgentService (Tool Calling)', () => {
           enabled: true,
           maxPages: 5,
         },
+        {
+          id: 'indeed-dev',
+          portal: 'indeed',
+          name: 'Indeed Dev',
+          url: 'https://ar.indeed.com/jobs?q=desarrollador&l=&fromage=14&iafilter=1',
+          enabled: true,
+          maxPages: 5,
+        },
       ],
     }),
     'utf-8',
@@ -105,6 +113,8 @@ describe('TelegramBotService + TelegramAgentService (Tool Calling)', () => {
                     { tool: 'add_keyword', args: { bucket: 'positive', term: 'nestjs' } },
                     { tool: 'remove_keyword', args: { bucket: 'negative', term: 'php' } },
                     { tool: 'set_schedule', args: { mode: 'daily_times', dailyTimes: ['09:00', '18:00'] } },
+                    { tool: 'toggle_portal', args: { portal: 'indeed', enabled: false } },
+                    { tool: 'list_portals', args: {} },
                   ],
                   reply: 'Listo, actualicé los filtros y horarios.',
                 }),
@@ -119,7 +129,7 @@ describe('TelegramBotService + TelegramAgentService (Tool Calling)', () => {
       { update_id: 10, message: { message_id: 1, chat: { id: 999999 }, text: 'iniciar' } },
       { update_id: 11, message: { message_id: 2, chat: { id: 777777 }, text: 'sumá nestjs y programá 09:00 y 18:00' } },
       { update_id: 12, message: { message_id: 3, chat: { id: 777777 }, text: 'iniciar' } },
-      { update_id: 13, message: { message_id: 4, chat: { id: 777777 }, text: 'login bumeran' } },
+      { update_id: 13, message: { message_id: 4, chat: { id: 777777 }, text: 'login indeed' } },
     ];
 
     const mockTgFetch: FetchLike = (async (url: string | URL | Request) => {
@@ -145,7 +155,15 @@ describe('TelegramBotService + TelegramAgentService (Tool Calling)', () => {
     assert.ok(config.loadKeywords().positive.includes('nestjs'));
     assert.ok(!config.loadKeywords().negative.includes('php'));
     assert.deepEqual(schedule.getSchedule().dailyTimes, ['09:00', '18:00']);
+    assert.equal(
+      config.loadSearches().find((s) => s.portal === 'indeed')?.enabled,
+      false,
+    );
+    assert.equal(
+      config.loadSearches().find((s) => s.portal === 'computrabajo')?.enabled,
+      true,
+    );
     assert.ok(bot.consumeRunRequest() !== null);
-    assert.deepEqual(bot.consumeLoginRequest(), { portal: 'bumeran' });
+    assert.deepEqual(bot.consumeLoginRequest(), { portal: 'indeed' });
   });
 });

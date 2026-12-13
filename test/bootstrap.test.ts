@@ -22,6 +22,11 @@ describe('NestJS AppModule DI bootstrap', () => {
       assert.ok(orchestrator);
       assert.equal(registry.getAdapter('computrabajo').portal, 'computrabajo');
       assert.equal(registry.getAdapter('bumeran').portal, 'bumeran');
+      assert.equal(registry.getAdapter('indeed').portal, 'indeed');
+      assert.equal(
+        registry.getAdapter('indeed').loginUrl,
+        'https://ar.indeed.com/?from=gnav-homepage',
+      );
     } finally {
       await app.close();
     }

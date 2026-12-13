@@ -19,7 +19,7 @@ export interface LanguageEvaluation {
 
 /**
  * Servicio de filtrado rápido local (0 tokens de IA).
- * - Detecta portal y extrae IDs canónicos de Computrabajo y Bumeran.
+ * - Detecta portal y extrae IDs canónicos de Computrabajo, Bumeran e Indeed.
  * - Filtra títulos con límites de palabra Unicode (soporta .net, c#, c++, ux/ui).
  * - Filtra ubicación/modalidad e idioma antes de invocar al modelo de IA.
  */
@@ -37,6 +37,9 @@ export class RulesFilterService {
       if (hostname.includes('bumeran.')) {
         return 'bumeran';
       }
+      if (hostname.includes('indeed.')) {
+        return 'indeed';
+      }
       return null;
     } catch {
       return null;
@@ -44,7 +47,7 @@ export class RulesFilterService {
   }
 
   /**
-   * Extrae un identificador canónico de la oferta según el portal (Computrabajo o Bumeran).
+   * Extrae un identificador canónico de la oferta según el portal (Computrabajo, Bumeran o Indeed).
    */
   extractPortalJobId(portal: PortalId, rawUrl: string): string | null {
     try {
@@ -68,6 +71,16 @@ export class RulesFilterService {
         return numericId ?? null;
       }
 
+      if (portal === 'indeed') {
+        // Indeed identifica cada oferta por el parámetro query `jk` o `vjk` (ej. /viewjob?jk=abc123def4567890)
+        const queryJobKey = parsed.searchParams.get('jk') ?? parsed.searchParams.get('vjk');
+        if (queryJobKey && /^[A-Za-z0-9_-]{8,}$/.test(queryJobKey)) {
+          return queryJobKey;
+        }
+        const pathJobKey = pathname.match(/\/(?:viewjob|rc\/clk|pagead\/clk)\/([A-Za-z0-9_-]{8,})/i)?.[1];
+        return pathJobKey ?? null;
+      }
+
       return null;
     } catch {
       return null;
@@ -76,10 +89,17 @@ export class RulesFilterService {
 
   /**
    * Normaliza la URL eliminando parámetros de tracking (utm, ref, etc.) para persistencia limpia.
+   * En Indeed conserva el parámetro `jk` en formato canónico `/viewjob?jk=...` para que el enlace siga siendo válido.
    */
   cleanJobUrl(rawUrl: string): string {
     try {
       const parsed = new URL(rawUrl);
+      if (parsed.hostname.toLowerCase().includes('indeed.')) {
+        const jobKey = parsed.searchParams.get('jk') ?? parsed.searchParams.get('vjk');
+        if (jobKey && /^[A-Za-z0-9_-]{8,}$/.test(jobKey)) {
+          return `${parsed.origin}/viewjob?jk=${encodeURIComponent(jobKey)}`;
+        }
+      }
       parsed.search = '';
       parsed.hash = '';
       return parsed.toString();

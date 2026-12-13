@@ -20,19 +20,19 @@ import { TelegramScheduleService } from './telegram/telegram-schedule.service.js
 /** Imprime la lista de comandos CLI disponibles y sus modos de ejecución. */
 function printHelp(): void {
   console.log(`
-cazador-de-chambas-v2 — Agente CLI Multi-Portal (Computrabajo + Bumeran | NestJS Standalone + IA + Telegram)
+cazador-de-chambas-v2 — Agente CLI Multi-Portal (Computrabajo + Bumeran + Indeed | NestJS Standalone + IA + Telegram)
 
 Comandos disponibles:
-  npm run cli -- check-config                  Valida .env, private/cv.md, private/profile.json, private/searches.json y private/keywords.json
-  npm run cli -- test-llm                      Prueba la conexión y salida JSON con el proveedor de IA configurado
-  npm run cli -- test-telegram                 Envía un mensaje de prueba al chat de Telegram configurado en .env
-  npm run cli -- login [computrabajo|bumeran]  Abre Chromium visible para iniciar sesión en Computrabajo y/o Bumeran
-  npm run cli -- run                           Ejecuta una búsqueda usando APPLY_MODE de .env
-  npm run cli -- run --mode=dry-run            Solo evalúa ofertas con IA contra tu CV (sin postular)
-  npm run cli -- run --mode=fill-and-pause     Completa preguntas con IA y pausa antes de enviar
-  npm run cli -- run --mode=auto-submit        Postula automáticamente cuando la confianza es alta
-  npm run cli -- apply-url <url> [--mode=...]  Postula directo a una oferta puntual de Computrabajo o Bumeran
-  npm run cli -- inspect-dom <portal|url>      Inspecciona tarjetas y botones en vivo para calibrar selectores
+  npm run cli -- check-config                        Valida .env, private/cv.md, private/profile.json, private/searches.json y private/keywords.json
+  npm run cli -- test-llm                            Prueba la conexión y salida JSON con el proveedor de IA configurado
+  npm run cli -- test-telegram                       Envía un mensaje de prueba al chat de Telegram configurado en .env
+  npm run cli -- login [computrabajo|bumeran|indeed] Abre Chromium visible para iniciar sesión en los portales configurados
+  npm run cli -- run                                 Ejecuta una búsqueda usando APPLY_MODE de .env
+  npm run cli -- run --mode=dry-run                  Solo evalúa ofertas con IA contra tu CV (sin postular)
+  npm run cli -- run --mode=fill-and-pause           Completa preguntas con IA y pausa antes de enviar
+  npm run cli -- run --mode=auto-submit              Postula automáticamente cuando la confianza es alta
+  npm run cli -- apply-url <url> [--mode=...]        Postula directo a una oferta puntual de Computrabajo, Bumeran o Indeed
+  npm run cli -- inspect-dom <portal|url>            Inspecciona tarjetas y botones en vivo para calibrar selectores
   npm run cli -- daemon [--mode=...] [--headless|--visible] Corre ciclos escuchando Telegram (acepta archivos private/ adjuntos si faltan)
   npm run start                                  Compila y arranca el agente completo (daemon + auto-submit + headless + Telegram)
   npm run start:visible                          Igual que start, pero con ventana de Chromium visible para observar/intervenir
@@ -255,7 +255,7 @@ async function bootstrap(): Promise<void> {
           url: window.location.href,
           title: document.title,
           linksSample: Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'))
-            .filter((a) => /ofertas-de-trabajo|empleos/i.test(a.href))
+            .filter((a) => /ofertas-de-trabajo|empleos|viewjob|rc\/clk/i.test(a.href))
             .slice(0, 10)
             .map((a) => ({ text: a.innerText.trim().slice(0, 80), href: a.href })),
           buttonsSample: Array.from(document.querySelectorAll<HTMLElement>('button, a'))

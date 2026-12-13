@@ -4,6 +4,7 @@ import { AppError } from '../common/errors.js';
 import { RulesFilterService } from '../filter/rules-filter.service.js';
 import { BumeranAdapter } from './bumeran.adapter.js';
 import { ComputrabajoAdapter } from './computrabajo.adapter.js';
+import { IndeedAdapter } from './indeed.adapter.js';
 import type { JobPortalAdapter } from './portal.types.js';
 
 /**
@@ -17,15 +18,17 @@ export class PortalRegistryService {
   constructor(
     @Inject(ComputrabajoAdapter) computrabajo: ComputrabajoAdapter,
     @Inject(BumeranAdapter) bumeran: BumeranAdapter,
+    @Inject(IndeedAdapter) indeed: IndeedAdapter,
     @Inject(RulesFilterService) private readonly rules: RulesFilterService,
   ) {
     this.adapters = {
       computrabajo,
       bumeran,
+      indeed,
     };
   }
 
-  /** Devuelve el adaptador correspondiente al portal indicado (`computrabajo` o `bumeran`). */
+  /** Devuelve el adaptador correspondiente al portal indicado (`computrabajo`, `bumeran` o `indeed`). */
   getAdapter(portal: PortalId): JobPortalAdapter {
     return this.adapters[portal];
   }
@@ -41,7 +44,7 @@ export class PortalRegistryService {
     if (!portal) {
       throw new AppError(
         'PORTAL_UNSUPPORTED',
-        `URL no soportada: "${rawUrl}". Por ahora solo se admiten enlaces de Computrabajo y Bumeran.`,
+        `URL no soportada: "${rawUrl}". Por ahora solo se admiten enlaces de Computrabajo, Bumeran e Indeed.`,
       );
     }
     return this.adapters[portal];

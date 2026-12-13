@@ -4,7 +4,7 @@ import { stdin as input, stdout as output } from 'node:process';
 import type { Page } from 'playwright';
 import { JobEvaluatorService } from '../ai/job-evaluator.service.js';
 import { BrowserService } from '../browser/browser.service.js';
-import type { ApplyMode } from '../common/config.schema.js';
+import type { ApplyMode, PortalId } from '../common/config.schema.js';
 import { ConfigService } from '../common/config.service.js';
 import { AppError, toAppError } from '../common/errors.js';
 import { ConsoleLoggerService } from '../common/logger.js';
@@ -20,7 +20,7 @@ export interface RunSummary extends RunStats {
 }
 
 /**
- * Orquestador multi-portal (Computrabajo y Bumeran).
+ * Orquestador multi-portal (Computrabajo, Bumeran e Indeed).
  * Coordina el pipeline en cascada:
  *   SQLite dedupe -> Filtro título -> Filtro ubicación/modalidad -> Detalle -> Filtro idioma -> IA -> Postulación.
  * Recicla Chromium entre búsquedas para controlar el uso de RAM en VPS.
@@ -97,7 +97,20 @@ export class OrchestratorService {
         );
 
         await adapter.openSearchUrl(page, search.url);
-        await this.ensureAuthenticatedOrPause(page, adapter, `${adapter.displayName} — ${search.name}`);
+        const canContinueSearch = await this.guardPortalAccessForCycle(
+          page,
+          adapter,
+          `${adapter.displayName} — ${search.name}`,
+          runId,
+          blockedPortals,
+        );
+        if (!canContinueSearch) {
+          await this.browser.close();
+          if (searchIndex + 1 < searches.length) {
+            page = await this.browser.open();
+          }
+          continue;
+        }
 
         for (let pageNum = 1; pageNum <= search.maxPages; pageNum++) {
           await this.telegram.pollOnce();
@@ -109,7 +122,20 @@ export class OrchestratorService {
           const negatives = keywords.negative;
           const languageFilters = keywords.language;
 
-          await this.ensureAuthenticatedOrPause(page, adapter, `${search.id} pág ${pageNum}`);
+          const canContinuePage = await this.guardPortalAccessForCycle(
+            page,
+            adapter,
+            `${search.id} pág ${pageNum}`,
+            runId,
+            blockedPortals,
+          );
+          if (!canContinuePage) {
+            await this.browser.close();
+            if (searchIndex + 1 < searches.length) {
+              page = await this.browser.open();
+            }
+            break;
+          }
           this.logger.info('Search', `📄 [${search.id}] Página ${pageNum}/${search.maxPages}...`);
 
           const cards = await adapter.scrollAndExtractCards(page);
@@ -432,14 +458,27 @@ export class OrchestratorService {
                 url: detail.url,
                 stepsCompleted: applyResult.stepsCompleted,
               });
+            } else if (applyResult.errorCode === 'PORTAL_CHALLENGE') {
+              const challengeMsg = `[${adapter.displayName}] Desafío/CAPTCHA detectado durante la postulación de "${detail.title}". Cierro el navegador y omito ${adapter.displayName} en este ciclo.`;
+              this.logger.warn('Guard', challengeMsg);
+              this.storage.logEvent('warn', challengeMsg, 'PORTAL_CHALLENGE', runId);
+              await this.telegram.notifyInterventionNeeded(adapter.displayName, challengeMsg);
+              blockedPortals.add(search.portal);
+              await this.browser.close();
+              if (searchIndex + 1 < searches.length) {
+                page = await this.browser.open();
+              }
+              break;
             }
           }
 
-          if (softLimitReached || this.telegram.isStopRequested()) break;
+          if (blockedPortals.has(search.portal) || softLimitReached || this.telegram.isStopRequested()) {
+            break;
+          }
 
-          // Volver a la página del listado para avanzar a la siguiente página
+          // Volver a la página del listado para avanzar a la siguiente página (en Indeed ignoramos cambios de ?vjk= del panel dividido)
           if (pageNum < search.maxPages) {
-            if (page.url() !== listPageUrl) {
+            if (this.normalizeListUrl(page.url()) !== this.normalizeListUrl(listPageUrl)) {
               await adapter.openSearchUrl(page, listPageUrl);
             }
             const movedNext = await adapter.goToNextPage(page, pageNum);
@@ -496,10 +535,10 @@ export class OrchestratorService {
   }
 
   /**
-   * Abre la web de Computrabajo y/o Bumeran en Chrome/noVNC para iniciar sesión manualmente
+   * Abre la web de Computrabajo, Bumeran y/o Indeed en Chrome/noVNC para iniciar sesión manualmente
    * y guardar cookies/sesión en el perfil persistente antes de lanzar postulaciones.
    */
-  async loginPortal(target: 'computrabajo' | 'bumeran' | 'all'): Promise<void> {
+  async loginPortal(target: PortalId | 'all'): Promise<void> {
     if (this.config.env.HEADLESS) {
       const msg =
         'No se puede iniciar sesión en modo headless. Activá HEADLESS=false y ENABLE_VNC=true en Dokploy (o usá npm run start:visible en local) y volvé a mandar "login".';
@@ -623,6 +662,19 @@ export class OrchestratorService {
     }
   }
 
+  /** Normaliza la URL del listado (ignora el parámetro `vjk` del panel dividido de Indeed para evitar recargas innecesarias). */
+  private normalizeListUrl(rawUrl: string): string {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.hostname.toLowerCase().includes('indeed.')) {
+        parsed.searchParams.delete('vjk');
+      }
+      return parsed.toString();
+    } catch {
+      return rawUrl;
+    }
+  }
+
   /** Determina si una oferta ya guardada en SQLite debe omitirse para evitar clics y tokens repetidos. */
   private shouldSkipExistingJob(
     existing: { status: string; reviewed_by: string; ai_policy_hash: string | null },
@@ -640,6 +692,51 @@ export class OrchestratorService {
       existing.ai_policy_hash === policyHash &&
       (existing.status === 'rejected_ai' || existing.status === 'external_fit')
     );
+  }
+
+  /**
+   * Indica si el usuario puede ver e interactuar con Chromium en este entorno
+   * (consola local visible con TTY o contenedor Docker con `ENABLE_VNC=true`).
+   */
+  private hasInteractiveViewer(): boolean {
+    if (this.config.env.HEADLESS) return false;
+    return process.stdin.isTTY || process.env.ENABLE_VNC === 'true';
+  }
+
+  /**
+   * Verifica sesión/CAPTCHA durante un ciclo multi-portal:
+   * - Si no hay visor activo (modo desatendido en VPS con ENABLE_VNC=false), no frena todo el ciclo:
+   *   marca el portal como omitido por este ciclo, avisa por Telegram y permite cerrar Chromium y seguir con los demás portales.
+   */
+  private async guardPortalAccessForCycle(
+    page: Page,
+    adapter: JobPortalAdapter,
+    contextLabel: string,
+    runId: number,
+    blockedPortals: Set<string>,
+  ): Promise<boolean> {
+    const authState = await adapter.checkAuthState(page);
+    if (authState === 'authenticated') return true;
+
+    if (!this.hasInteractiveViewer()) {
+      const reason =
+        authState === 'challenge'
+          ? `[${contextLabel}] ${adapter.displayName} mostró verificación humana/CAPTCHA sin visor activo. Cierro el navegador y omito ${adapter.displayName} en este ciclo para seguir con el resto.`
+          : `[${contextLabel}] ${adapter.displayName} requiere iniciar sesión y no hay visor activo. Omito ${adapter.displayName} en este ciclo.`;
+      this.logger.warn('Guard', reason);
+      this.storage.logEvent(
+        'warn',
+        reason,
+        authState === 'challenge' ? 'PORTAL_CHALLENGE' : 'PORTAL_AUTH_REQUIRED',
+        runId,
+      );
+      await this.telegram.notifyInterventionNeeded(adapter.displayName, reason);
+      blockedPortals.add(adapter.portal);
+      return false;
+    }
+
+    await this.ensureAuthenticatedOrPause(page, adapter, contextLabel);
+    return true;
   }
 
   /** Verifica sesión y ausencia de CAPTCHA en el portal actual; pausa en modo visible/noVNC o aborta limpio en headless. */

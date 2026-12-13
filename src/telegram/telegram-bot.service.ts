@@ -29,7 +29,7 @@ export class TelegramBotService implements OnApplicationShutdown {
   private stopRunRequested = false;
   private pendingRunRequest: ManualRunRequest | null = null;
   private pendingApplyRequest: { url: string; mode?: ApplyMode } | null = null;
-  private pendingLoginRequest: { portal: 'computrabajo' | 'bumeran' | 'all' } | null = null;
+  private pendingLoginRequest: { portal: PortalId | 'all' } | null = null;
   private humanInterventionResolver: ((replyText: string) => void) | null = null;
 
   constructor(
@@ -72,15 +72,15 @@ export class TelegramBotService implements OnApplicationShutdown {
     return req;
   }
 
-  /** Consume una solicitud de login manual disparada por Telegram (`login computrabajo`, `login bumeran` o `login`). */
-  consumeLoginRequest(): { portal: 'computrabajo' | 'bumeran' | 'all' } | null {
+  /** Consume una solicitud de login manual disparada por Telegram (`login computrabajo`, `login bumeran`, `login indeed` o `login`). */
+  consumeLoginRequest(): { portal: PortalId | 'all' } | null {
     const req = this.pendingLoginRequest;
     this.pendingLoginRequest = null;
     return req;
   }
 
-  /** Espera de forma asíncrona una respuesta humana desde Telegram (login, CAPTCHA o formulario). */
-  waitForHumanIntervention(timeoutMs = 15 * 60 * 1000): Promise<string | null> {
+  /** Espera de forma asíncrona una respuesta humana desde Telegram (login, CAPTCHA o formulario), máx 7 min. */
+  waitForHumanIntervention(timeoutMs = 7 * 60 * 1000): Promise<string | null> {
     if (!this.isEnabled) return Promise.resolve(null);
     return new Promise((resolvePromise) => {
       const timer = setTimeout(() => {
@@ -122,7 +122,7 @@ export class TelegramBotService implements OnApplicationShutdown {
 
   async notifyRunStart(_runId: number, _mode: ApplyMode): Promise<void> {
     if (!this.isEnabled) return;
-    await this.client.sendMessage('🔎 <b>Iniciando búsqueda en Computrabajo y Bumeran...</b>');
+    await this.client.sendMessage('🔎 <b>Iniciando búsqueda multi-portal...</b>');
   }
 
   async notifyJobMatch(input: {
@@ -339,7 +339,7 @@ export class TelegramBotService implements OnApplicationShutdown {
       return;
     }
 
-    // Atajo instantáneo para abrir login manual en Computrabajo y/o Bumeran desde Chrome/noVNC
+    // Atajo instantáneo para abrir login manual en Computrabajo, Bumeran y/o Indeed desde Chrome/noVNC
     if (
       [
         'login',
@@ -350,6 +350,8 @@ export class TelegramBotService implements OnApplicationShutdown {
         '/login bumeran',
         'login boomeran',
         '/login boomeran',
+        'login indeed',
+        '/login indeed',
       ].includes(lowerText)
     ) {
       if (this.isRunActive) {
@@ -358,15 +360,17 @@ export class TelegramBotService implements OnApplicationShutdown {
         );
         return;
       }
-      const targetPortal: 'computrabajo' | 'bumeran' | 'all' = lowerText.includes('computrabajo')
+      const targetPortal: PortalId | 'all' = lowerText.includes('computrabajo')
         ? 'computrabajo'
         : lowerText.includes('bumeran') || lowerText.includes('boomeran')
           ? 'bumeran'
-          : 'all';
+          : lowerText.includes('indeed')
+            ? 'indeed'
+            : 'all';
       this.pendingLoginRequest = { portal: targetPortal };
       this.logger.info('Telegram', `[CMD] Login manual solicitado para: ${targetPortal}`);
       await this.client.sendMessage(
-        `🔐 <b>Abriendo login (${targetPortal === 'all' ? 'Computrabajo y Bumeran' : targetPortal})...</b>`,
+        `🔐 <b>Abriendo login (${targetPortal === 'all' ? 'Computrabajo, Bumeran e Indeed' : targetPortal})...</b>`,
       );
       return;
     }
@@ -374,13 +378,14 @@ export class TelegramBotService implements OnApplicationShutdown {
     if (['/ayuda', '/help', '/comandos'].includes(lowerText)) {
       await this.client.sendMessage(
         [
-          '🤖 <b>Cazador de Chambas — Agente buscador en Computrabajo y Bumeran</b>',
+          '🤖 <b>Cazador de Chambas — Agente buscador en Computrabajo, Bumeran e Indeed</b>',
           '',
           'Podés hablarme en lenguaje natural, usar atajos o enviarme archivos adjuntos:',
           '• <i>"iniciar"</i> — fuerza una búsqueda inmediata.',
           '• <i>"detener"</i> — frena la búsqueda actual sin cerrar el agente.',
-          '• <i>"login computrabajo"</i> / <i>"login bumeran"</i> / <i>"login"</i> — abre la web en Chrome/noVNC para iniciar sesión y guardar cookies.',
+          '• <i>"login computrabajo"</i> / <i>"login bumeran"</i> / <i>"login indeed"</i> / <i>"login"</i> — abre la web en Chrome/noVNC para iniciar sesión y guardar cookies.',
           '• <i>"agregá nestjs a las buenas y sacá php de las malas"</i>',
+          '• <i>"qué portales tenés activos?"</i> / <i>"no busques en indeed"</i> / <i>"volvé a buscar en indeed"</i>',
           '• <i>"qué búsquedas tenés programadas?"</i>',
           '• <i>"programá la búsqueda para las 09:00 y 18:00"</i>',
           '• <i>"postulate a https://ar.computrabajo.com/..."</i>',
