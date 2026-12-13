@@ -1,0 +1,65 @@
+# ==============================================================================
+# cazador-de-chambas-v2 — Docker Compose listo para VPS / Dokploy
+#
+# Seguridad:
+# - El puerto noVNC (default 6081 en el host para no chocar con linkedini:6080)
+#   se publica SOLO en 127.0.0.1 del VPS para acceder únicamente vía túnel SSH.
+# - Los archivos privados y la base SQLite + sesión de Chromium viven en
+#   volúmenes persistentes que sobreviven a cada rebuild/redeploy.
+# ==============================================================================
+services:
+  cazador:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    shm_size: "512m"
+    mem_limit: ${CONTAINER_MEM_LIMIT:-2048m}
+    memswap_limit: ${CONTAINER_MEMSWAP_LIMIT:-3072m}
+    environment:
+      NODE_OPTIONS: "--max-old-space-size=384"
+
+      # Proveedor de IA (OpenAI-compatible)
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://integrate.api.nvidia.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-nvidia/nemotron-3.5-super-vl-120b-a12b}
+      LLM_TIMEOUT_MS: ${LLM_TIMEOUT_MS:-60000}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.2}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-8192}
+      LLM_USE_JSON_MODE: ${LLM_USE_JSON_MODE:-false}
+
+      # Comportamiento del agente y navegador
+      APPLY_MODE: ${APPLY_MODE:-auto-submit}
+      HEADLESS: ${HEADLESS:-true}
+      MAX_APPLICATIONS_PER_RUN: ${MAX_APPLICATIONS_PER_RUN:-10}
+      MAX_APPLICATIONS_PER_DAY: ${MAX_APPLICATIONS_PER_DAY:-30}
+      MIN_ACTION_DELAY_MS: ${MIN_ACTION_DELAY_MS:-1200}
+      MAX_ACTION_DELAY_MS: ${MAX_ACTION_DELAY_MS:-3500}
+      SEARCH_INTERVAL_MINUTES: ${SEARCH_INTERVAL_MINUTES:-360}
+
+      # Rutas persistentes dentro del contenedor
+      DATA_DIR: /app/.data
+      PRIVATE_DIR: /app/private
+
+      # Telegram (requerido para control remoto y carga de archivos private/ en VPS)
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      TELEGRAM_POLL_INTERVAL_MS: ${TELEGRAM_POLL_INTERVAL_MS:-5000}
+
+      # Zona horaria IANA para horarios fijos y timestamps en logs
+      TZ: ${TZ:-UTC}
+
+      # Visor noVNC bajo demanda (true solo para login inicial / depuración visual)
+      ENABLE_VNC: ${ENABLE_VNC:-false}
+      VNC_PASSWORD: ${VNC_PASSWORD:-}
+      VNC_RESOLUTION: ${VNC_RESOLUTION:-1366x768x24}
+    ports:
+      # Solo accesible en localhost del VPS: conectar con `ssh -L 6081:127.0.0.1:6081 user@vps`
+      - "127.0.0.1:${VNC_PORT:-6081}:6080"
+    volumes:
+      - cazador_data:/app/.data
+      - cazador_private:/app/private
+
+volumes:
+  cazador_data:
+  cazador_private:

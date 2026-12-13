@@ -1,0 +1,36 @@
+{
+  "searches": [
+    {
+      "id": "ct-desarrollador-arg",
+      "portal": "computrabajo",
+      "name": "Computrabajo — Desarrollador (últimos 7 días)",
+      "url": "https://ar.computrabajo.com/trabajo-de-desarrollador?pubdate=7&by=publicationtime",
+      "enabled": true,
+      "maxPages": 5
+    },
+    {
+      "id": "ct-fullstack-arg",
+      "portal": "computrabajo",
+      "name": "Computrabajo — Desarrollador Full Stack (últimos 7 días)",
+      "url": "https://ar.computrabajo.com/trabajo-de-desarrollador-full-stack?pubdate=7&by=publicationtime",
+      "enabled": true,
+      "maxPages": 5
+    },
+    {
+      "id": "bumeran-desarrollador-arg",
+      "portal": "bumeran",
+      "name": "Bumeran — Desarrollador (última semana)",
+      "url": "https://www.bumeran.com.ar/empleos-busqueda-desarrollador.html?recientes=true",
+      "enabled": true,
+      "maxPages": 5
+    },
+    {
+      "id": "bumeran-fullstack-arg",
+      "portal": "bumeran",
+      "name": "Bumeran — Full Stack (última semana)",
+      "url": "https://www.bumeran.com.ar/empleos-busqueda-full-stack.html?recientes=true",
+      "enabled": true,
+      "maxPages": 5
+    }
+  ]
+}

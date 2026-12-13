@@ -1,0 +1,89 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { z } from 'zod';
+import type { PortalId } from '../common/config.schema.js';
+import type { CandidateBundle } from '../common/config.service.js';
+import { LlmClient } from './llm.client.js';
+
+export const JobEvaluationSchema = z.object({
+  fit: z.boolean(),
+  score: z.number().int().min(0).max(100),
+  summary: z.string().min(5),
+  matchedSkills: z.array(z.string()).default([]),
+  missingRequirements: z.array(z.string()).default([]),
+  dealBreakerTriggered: z.string().nullable().default(null),
+});
+
+export type JobEvaluation = z.infer<typeof JobEvaluationSchema>;
+
+export interface JobContext {
+  portal: PortalId;
+  portalJobId: string;
+  jobKey: string;
+  title: string;
+  company: string | null;
+  location: string | null;
+  description: string;
+}
+
+/**
+ * Evalúa semánticamente una oferta de Computrabajo o Bumeran contra el CV y el perfil del candidato.
+ */
+@Injectable()
+export class JobEvaluatorService {
+  constructor(@Inject(LlmClient) private readonly llm: LlmClient) {}
+
+  /**
+   * Envía el CV, el perfil estructurado y la descripción de la oferta al LLM
+   * y aplica el umbral mínimo (`minAiScore`) junto con la verificación de deal-breakers.
+   */
+  async evaluate(job: JobContext, candidate: CandidateBundle): Promise<JobEvaluation> {
+    const systemPrompt = [
+      'Eres un selector técnico estricto que evalúa si una oferta laboral de Computrabajo o Bumeran es compatible con el CV y las reglas de un candidato.',
+      'REGLAS:',
+      '1. Analizá años de experiencia obligatorios, stack principal, nivel de inglés, modalidad (remoto/híbrido/presencial), ubicación y expectativas salariales.',
+      '2. Si la oferta viola algún dealBreaker del candidato (ej. stack completamente ajeno, inglés fluido obligatorio, modalidad presencial/híbrida fuera de sus zonas permitidas sin relocalización), devolvé fit=false y explicá en dealBreakerTriggered.',
+      '3. Sé realista pero justo: no descartes por tecnologías "deseables/nice to have" si cumple el núcleo del puesto.',
+      '4. Respondé ÚNICAMENTE con JSON válido con esta estructura exacta:',
+      '{',
+      '  "fit": boolean,',
+      '  "score": number (0 a 100),',
+      '  "summary": "Resumen breve en español (1-2 frases)",',
+      '  "matchedSkills": ["..."],',
+      '  "missingRequirements": ["..."],',
+      '  "dealBreakerTriggered": string | null',
+      '}',
+    ].join('\n');
+
+    const userPrompt = [
+      '=== PERFIL DEL CANDIDATO ===',
+      JSON.stringify(candidate.profile, null, 2),
+      '',
+      '=== CV DEL CANDIDATO ===',
+      candidate.cvText.slice(0, 6000),
+      '',
+      '=== OFERTA A EVALUAR ===',
+      `Portal: ${job.portal}`,
+      `Título: ${job.title}`,
+      `Empresa: ${job.company ?? 'Desconocida'}`,
+      `Ubicación / Modalidad: ${job.location ?? 'No especificada'}`,
+      '',
+      'Descripción:',
+      job.description.slice(0, 8000),
+    ].join('\n');
+
+    const result = await this.llm.completeJson(
+      [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      JobEvaluationSchema,
+      { temperature: 0.15 },
+    );
+
+    const minScore = candidate.profile.decisionRules.minAiScore;
+    return {
+      ...result,
+      fit: result.fit && result.score >= minScore && !result.dealBreakerTriggered,
+    };
+  }
+}

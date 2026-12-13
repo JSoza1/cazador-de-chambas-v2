@@ -1,0 +1,448 @@
+import { Inject, Injectable, OnApplicationShutdown } from '@nestjs/common';
+import type { ApplyMode, PortalId } from '../common/config.schema.js';
+import { ConfigService } from '../common/config.service.js';
+import { toAppError } from '../common/errors.js';
+import { ConsoleLoggerService } from '../common/logger.js';
+import { StorageRepository } from '../storage/storage.repository.js';
+import { TelegramAgentService } from './telegram-agent.service.js';
+import {
+  escapeTelegramHtml,
+  TelegramClient,
+  TelegramMessage,
+} from './telegram.client.js';
+
+const LAST_UPDATE_KEY = 'telegram_last_update_id';
+
+export interface ManualRunRequest {
+  mode?: ApplyMode;
+}
+
+/**
+ * Servicio de notificaciones, carga segura de archivos private/ y conversación IA vía Telegram.
+ */
+@Injectable()
+export class TelegramBotService implements OnApplicationShutdown {
+  private pollTimer: NodeJS.Timeout | null = null;
+  private isPolling = false;
+  private isRunActive = false;
+  private currentSearchName: string | null = null;
+  private stopRunRequested = false;
+  private pendingRunRequest: ManualRunRequest | null = null;
+  private pendingApplyRequest: { url: string; mode?: ApplyMode } | null = null;
+  private humanInterventionResolver: ((replyText: string) => void) | null = null;
+
+  constructor(
+    @Inject(ConfigService) private readonly config: ConfigService,
+    @Inject(TelegramClient) private readonly client: TelegramClient,
+    @Inject(StorageRepository) private readonly storage: StorageRepository,
+    @Inject(TelegramAgentService) private readonly agent: TelegramAgentService,
+    @Inject(ConsoleLoggerService) private readonly logger: ConsoleLoggerService,
+  ) {}
+
+  get isEnabled(): boolean {
+    return this.client.isConfigured;
+  }
+
+  setRunActive(active: boolean): void {
+    this.isRunActive = active;
+    if (!active) {
+      this.stopRunRequested = false;
+      this.currentSearchName = null;
+    }
+  }
+
+  setCurrentSearchName(searchName: string | null): void {
+    this.currentSearchName = searchName;
+  }
+
+  isStopRequested(): boolean {
+    return this.stopRunRequested;
+  }
+
+  consumeRunRequest(): ManualRunRequest | null {
+    const req = this.pendingRunRequest;
+    this.pendingRunRequest = null;
+    return req;
+  }
+
+  consumeApplyRequest(): { url: string; mode?: ApplyMode } | null {
+    const req = this.pendingApplyRequest;
+    this.pendingApplyRequest = null;
+    return req;
+  }
+
+  /** Espera de forma asíncrona una respuesta humana desde Telegram (login, CAPTCHA o formulario). */
+  waitForHumanIntervention(timeoutMs = 15 * 60 * 1000): Promise<string | null> {
+    if (!this.isEnabled) return Promise.resolve(null);
+    return new Promise((resolvePromise) => {
+      const timer = setTimeout(() => {
+        if (this.humanInterventionResolver) {
+          this.humanInterventionResolver = null;
+          resolvePromise(null);
+        }
+      }, timeoutMs);
+
+      this.humanInterventionResolver = (replyText: string) => {
+        clearTimeout(timer);
+        resolvePromise(replyText);
+      };
+    });
+  }
+
+  /** Inicia el intervalo de polling saliente contra Telegram Bot API (no requiere abrir puertos). */
+  startPolling(): void {
+    if (!this.isEnabled || this.pollTimer) return;
+    const intervalMs = this.config.env.TELEGRAM_POLL_INTERVAL_MS;
+    this.logger.info('Telegram', `Polling del agente activo cada ${intervalMs}ms.`);
+    this.pollTimer = setInterval(() => {
+      void this.pollOnce();
+    }, intervalMs);
+  }
+
+  stopPolling(): void {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  onApplicationShutdown(): void {
+    this.stopPolling();
+  }
+
+  // --- Notificaciones salientes ---
+
+  async notifyRunStart(_runId: number, _mode: ApplyMode): Promise<void> {
+    if (!this.isEnabled) return;
+    await this.client.sendMessage('🔎 <b>Iniciando búsqueda en Computrabajo y Bumeran...</b>');
+  }
+
+  async notifyJobMatch(input: {
+    portal: PortalId;
+    title: string;
+    company: string | null;
+    location: string | null;
+    score: number;
+    summary: string;
+    url: string;
+    kind: 'dry-run' | 'external_fit';
+  }): Promise<void> {
+    if (!this.isEnabled) return;
+    const header =
+      input.kind === 'external_fit'
+        ? `🔗 <b>OFERTA APTA [${input.portal}] (${input.score}/100)</b>`
+        : `✨ <b>OFERTA APTA [${input.portal}] (${input.score}/100)</b>`;
+
+    await this.client.sendMessage(
+      [
+        header,
+        `📌 <b>${escapeTelegramHtml(input.title)}</b>`,
+        `🏢 ${escapeTelegramHtml(input.company ?? 'Empresa desconocida')} · 📍 ${escapeTelegramHtml(input.location ?? 'Sin ubicación')}`,
+        `🧠 ${escapeTelegramHtml(input.summary)}`,
+        `🔗 <a href="${escapeTelegramHtml(input.url)}">Ver oferta</a>`,
+      ].join('\n'),
+    );
+  }
+
+  async notifyApplicationSubmitted(input: {
+    portal: PortalId;
+    title: string;
+    company: string | null;
+    score: number;
+    url: string;
+    stepsCompleted: number;
+  }): Promise<void> {
+    if (!this.isEnabled) return;
+    await this.client.sendMessage(
+      [
+        `✅ <b>POSTULACIÓN ENVIADA [${input.portal}] (${input.score}/100)</b>`,
+        `📌 <b>${escapeTelegramHtml(input.title)}</b> @ ${escapeTelegramHtml(input.company ?? 'Empresa')}`,
+        `📝 Pasos completados: ${input.stepsCompleted}`,
+        `🔗 <a href="${escapeTelegramHtml(input.url)}">Ver oferta</a>`,
+      ].join('\n'),
+    );
+  }
+
+  async notifyInterventionNeeded(context: string, reason: string): Promise<void> {
+    if (!this.isEnabled) return;
+    await this.client.sendMessage(
+      `🚨 <b>Intervención requerida (${escapeTelegramHtml(context)})</b>\n${escapeTelegramHtml(reason)}`,
+    );
+  }
+
+  async notifyMissingPrivateFiles(missingRequired: string[], optionalPdfPath?: string): Promise<void> {
+    if (!this.isEnabled) return;
+    const requiredList = missingRequired
+      .map((fileName) => `• <code>${escapeTelegramHtml(fileName)}</code>`)
+      .join('\n');
+    const optionalLine = optionalPdfPath
+      ? `\n\n📎 <b>Opcional (CV PDF):</b> <code>${escapeTelegramHtml(optionalPdfPath)}</code>`
+      : '\n\n📎 <b>Opcional:</b> también podés adjuntar tu CV en formato <code>.pdf</code>.';
+
+    await this.client.sendMessage(
+      [
+        '📂 <b>Faltan archivos de configuración privada para iniciar</b>',
+        '',
+        'Enviame estos archivos adjuntos directamente en este chat:',
+        requiredList,
+        optionalLine,
+        '',
+        'Apenas reciba y valide todos los obligatorios, arranco automáticamente.',
+      ].join('\n'),
+    );
+  }
+
+  async notifyPrivateFilesReady(): Promise<void> {
+    if (!this.isEnabled) return;
+    await this.client.sendMessage(
+      '✅ <b>Todos los archivos privados fueron recibidos y validados.</b> Iniciando operación normal...',
+    );
+  }
+
+  async notifyRunFinished(
+    _runId: number,
+    stats: { cardsSeen: number; newJobs: number; aiFitCount: number; appliedCount: number },
+    statusLabel = 'finalizada',
+  ): Promise<void> {
+    if (!this.isEnabled) return;
+    await this.client.sendMessage(
+      [
+        `📊 <b>Búsqueda ${escapeTelegramHtml(statusLabel)}</b>`,
+        `• Tarjetas vistas: ${stats.cardsSeen}`,
+        `• Nuevas: ${stats.newJobs}`,
+        `• Aptas IA: ${stats.aiFitCount}`,
+        `• Postulaciones enviadas: ${stats.appliedCount}`,
+      ].join('\n'),
+    );
+  }
+
+  // --- Polling y despacho ---
+
+  /** Ejecuta una ronda de polling, filtra por `TELEGRAM_CHAT_ID` autorizado y avanza el offset en SQLite. */
+  async pollOnce(): Promise<number> {
+    if (!this.isEnabled || this.isPolling) return 0;
+    this.isPolling = true;
+    try {
+      const lastId = Number(this.storage.getState(LAST_UPDATE_KEY) ?? '0') || 0;
+      const updates = await this.client.getUpdates(lastId + 1);
+      if (updates.length === 0) return 0;
+
+      let highestUpdateId = lastId;
+      let processedCount = 0;
+
+      for (const update of updates) {
+        if (update.update_id > highestUpdateId) {
+          highestUpdateId = update.update_id;
+        }
+        const message = update.message;
+        if (!message) continue;
+
+        if (String(message.chat.id) !== this.client.authorizedChatId) {
+          this.logger.warn('Telegram', `Mensaje no autorizado ignorado desde chat ${message.chat.id}`);
+          continue;
+        }
+
+        await this.handleAuthorizedMessage(message);
+        processedCount += 1;
+      }
+
+      if (highestUpdateId > lastId) {
+        this.storage.setState(LAST_UPDATE_KEY, String(highestUpdateId));
+      }
+      return processedCount;
+    } finally {
+      this.isPolling = false;
+    }
+  }
+
+  /** Despacha mensajes de texto o adjuntos del usuario autorizado (atajos directos, intervención o agente IA). */
+  private async handleAuthorizedMessage(message: TelegramMessage): Promise<void> {
+    if (message.document) {
+      await this.handleAuthorizedDocument(message);
+      return;
+    }
+
+    const rawText = (message.text ?? '').trim();
+    if (!rawText) return;
+
+    const lowerText = rawText
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    if (this.humanInterventionResolver) {
+      const resolver = this.humanInterventionResolver;
+      this.humanInterventionResolver = null;
+      resolver(rawText);
+      return;
+    }
+
+    if (lowerText === 'iniciar' || lowerText === '/iniciar') {
+      const privateStatus = this.config.getPrivateFilesStatus();
+      if (!privateStatus.ready) {
+        await this.client.sendMessage(
+          `⏳ Todavía no puedo iniciar porque faltan archivos en <code>private/</code>: ${privateStatus.missingRequired
+            .map((fileName) => `<code>${escapeTelegramHtml(fileName)}</code>`)
+            .join(', ')}. Enviamelos como adjuntos primero.`,
+        );
+        return;
+      }
+      if (this.isRunActive) {
+        await this.client.sendMessage(
+          '⏳ <b>Ya hay una búsqueda en curso.</b> Te aviso apenas termine.',
+        );
+        return;
+      }
+      this.pendingRunRequest = {};
+      this.logger.info('Telegram', '[CMD] Inicio inmediato solicitado desde Telegram.');
+      await this.client.sendMessage(
+        '🚀 <b>Recibido.</b> Iniciando una búsqueda inmediata ahora mismo...',
+      );
+      return;
+    }
+
+    if (
+      [
+        'detener',
+        '/detener',
+        'parar',
+        '/parar',
+        'para',
+        'stop',
+        '/stop',
+        'para la busqueda',
+        'detene la busqueda',
+        'detener la busqueda',
+        'frena la busqueda',
+        'cancela la busqueda',
+      ].includes(lowerText)
+    ) {
+      if (!this.isRunActive) {
+        await this.client.sendMessage(
+          'ℹ️ No hay ninguna búsqueda en curso. Sigo escuchando para la próxima programada.',
+        );
+        return;
+      }
+      this.stopRunRequested = true;
+      this.logger.warn('Telegram', '[CMD] Detención de la búsqueda actual solicitada desde Telegram.');
+      await this.client.sendMessage(
+        '🛑 <b>Deteniendo la búsqueda actual...</b> Cierro el navegador y quedo escuchando para la próxima búsqueda.',
+      );
+      return;
+    }
+
+    if (['/ayuda', '/help', '/comandos'].includes(lowerText)) {
+      await this.client.sendMessage(
+        [
+          '🤖 <b>Cazador de Chambas — Agente buscador en Computrabajo y Bumeran</b>',
+          '',
+          'Podés hablarme en lenguaje natural, usar atajos o enviarme archivos adjuntos:',
+          '• <i>"iniciar"</i> — fuerza una búsqueda inmediata.',
+          '• <i>"detener"</i> — frena la búsqueda actual sin cerrar el agente.',
+          '• <i>"agregá nestjs a las buenas y sacá php de las malas"</i>',
+          '• <i>"qué búsquedas tenés programadas?"</i>',
+          '• <i>"programá la búsqueda para las 09:00 y 18:00"</i>',
+          '• <i>"postulate a https://ar.computrabajo.com/..."</i>',
+          '• <i>"cómo venimos hoy?"</i>',
+          '• 📎 <b>Adjuntar archivos</b>: enviá <code>cv.md</code>, <code>profile.json</code>, <code>searches.json</code>, <code>keywords.json</code> o tu <code>.pdf</code>.',
+        ].join('\n'),
+      );
+      return;
+    }
+
+    const privateStatus = this.config.getPrivateFilesStatus();
+    if (!privateStatus.ready) {
+      await this.client.sendMessage(
+        `⏳ Todavía faltan archivos obligatorios en <code>private/</code>: ${privateStatus.missingRequired
+          .map((fileName) => `<code>${escapeTelegramHtml(fileName)}</code>`)
+          .join(', ')}.\n\nEnviamelos como archivos adjuntos en este chat para activarme.`,
+      );
+      return;
+    }
+
+    try {
+      const result = await this.agent.handleUserMessage(rawText, {
+        isRunning: this.isRunActive,
+        currentSearchName: this.currentSearchName,
+      });
+      if (result.requestedStop) {
+        if (this.isRunActive) {
+          this.stopRunRequested = true;
+        } else {
+          await this.client.sendMessage(
+            `${result.replyHtml}\n\nℹ️ No había ninguna búsqueda en curso en este momento.`,
+          );
+          return;
+        }
+      }
+      if (result.requestedRun.triggered) {
+        if (this.isRunActive) {
+          await this.client.sendMessage(
+            `${result.replyHtml}\n\n⏳ <b>Nota:</b> Ya hay una búsqueda en curso; no se encoló otra.`,
+          );
+          return;
+        }
+        this.pendingRunRequest = { mode: result.requestedRun.mode };
+      }
+      if (result.requestedApply) {
+        if (this.isRunActive) {
+          await this.client.sendMessage(
+            `${result.replyHtml}\n\n⏳ <b>Nota:</b> Ya hay una búsqueda en curso; mandá <code>detener</code> antes de postular a una URL puntual.`,
+          );
+          return;
+        }
+        this.pendingApplyRequest = result.requestedApply;
+      }
+      await this.client.sendMessage(result.replyHtml);
+    } catch (error) {
+      const appError = toAppError(error);
+      this.logger.error('TelegramAgent', appError.message, appError.code);
+      await this.client.sendMessage(
+        `⚠️ No pude procesar tu pedido (<code>${escapeTelegramHtml(appError.code)}</code>): ${escapeTelegramHtml(appError.message)}`,
+      );
+    }
+  }
+
+  /** Descarga, valida con lista blanca + Zod/PDF y persiste en `private/` un adjunto enviado por el usuario. */
+  private async handleAuthorizedDocument(message: TelegramMessage): Promise<void> {
+    const document = message.document;
+    if (!document) return;
+
+    const originalFileName = document.file_name?.trim() || '';
+    if (!originalFileName) {
+      await this.client.sendMessage(
+        '⚠️ El archivo adjunto no tiene nombre. Envialo como <code>cv.md</code>, <code>profile.json</code>, <code>searches.json</code>, <code>keywords.json</code> o <code>.pdf</code>.',
+      );
+      return;
+    }
+
+    try {
+      this.logger.info('Telegram', `📎 Recibiendo archivo adjunto "${originalFileName}"...`);
+      const fileBuffer = await this.client.downloadFile(document.file_id);
+      const saved = this.config.saveValidatedPrivateFile(originalFileName, fileBuffer);
+      this.logger.success(
+        'Telegram',
+        `Archivo privado guardado: private/${saved.savedFileName} (${saved.summary})`,
+      );
+
+      const pendingLine =
+        saved.status.missingRequired.length > 0
+          ? `\n⏳ <b>Aún faltan:</b> ${saved.status.missingRequired.map((fileName) => `<code>${escapeTelegramHtml(fileName)}</code>`).join(', ')}`
+          : '\n🎉 <b>Configuración privada completa.</b>';
+
+      await this.client.sendMessage(
+        `✅ <b>Guardado:</b> <code>private/${escapeTelegramHtml(saved.savedFileName)}</code>\n${escapeTelegramHtml(saved.summary)}${pendingLine}`,
+      );
+    } catch (error) {
+      const appError = toAppError(error);
+      this.logger.error(
+        'Telegram',
+        `Error guardando archivo "${originalFileName}": ${appError.message}`,
+        appError.code,
+      );
+      await this.client.sendMessage(
+        `❌ <b>No se guardó <code>${escapeTelegramHtml(originalFileName)}</code></b>\n${escapeTelegramHtml(appError.message)}`,
+      );
+    }
+  }
+}

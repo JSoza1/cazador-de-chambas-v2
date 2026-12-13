@@ -1,0 +1,19 @@
+# Dependencias y artefactos de compilación locales
+node_modules/
+dist/
+
+# Datos privados, credenciales y estado local (NUNCA incluir en la imagen Docker)
+.env
+.env.*
+!.env.example
+private/
+.data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Control de versiones y archivos del editor
+.git/
+.gitignore
+.vscode/
+*.log

@@ -1,0 +1,36 @@
+{
+  "name": "cazador-de-chambas-v2",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0 <27"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "lint": "eslint src test",
+    "test": "tsx --test --test-concurrency=1 test/*.test.ts",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build",
+    "cli": "tsx src/main.ts",
+    "start": "npm run build && node dist/main.js daemon --mode=auto-submit --headless",
+    "start:visible": "npm run build && node dist/main.js daemon --mode=auto-submit --visible",
+    "browser:install": "playwright install chromium"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.1.0",
+    "@nestjs/core": "^11.1.0",
+    "dotenv": "^16.5.0",
+    "playwright": "^1.58.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "eslint": "^10.16.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.50.0"
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "fullName": "Tu Nombre y Apellido",
+  "email": "tu.email@ejemplo.com",
+  "phone": "+54 9 11 1234-5678",
+  "city": "Buenos Aires",
+  "country": "Argentina",
+  "linkedinUrl": "https://www.linkedin.com/in/tu-perfil",
+  "githubUrl": "https://github.com/tu-usuario",
+  "yearsOfExperienceTotal": 2,
+  "experienceByTech": {
+    "javascript": 2,
+    "typescript": 1,
+    "react": 2,
+    "node": 1,
+    "nestjs": 1,
+    "python": 1,
+    "html": 3,
+    "css": 3,
+    "git": 2
+  },
+  "englishLevel": "Básico / Lectura técnica (no conversacional fluido)",
+  "salaryExpectations": {
+    "ARS": {
+      "min": 2000000,
+      "desired": 2400000,
+      "period": "monthly"
+    },
+    "USD": {
+      "min": 1200,
+      "desired": 1500,
+      "period": "monthly"
+    },
+    "EUR": {
+      "min": 1200,
+      "desired": 1500,
+      "period": "monthly"
+    }
+  },
+  "noticePeriodDays": 0,
+  "workAuthorization": "Autorizado legalmente para trabajar en Argentina sin patrocinio de visa",
+  "willingToRelocate": false,
+  "preferredWorkModes": ["remote", "hybrid"],
+  "allowedHybridLocations": ["buenos aires", "caba", "argentina"],
+  "workModeRules": "Híbrido o remoto en tu ciudad; exclusivamente remoto fuera de ella.",
+  "decisionRules": {
+    "mustMatch": [
+      "Puestos junior, trainee o semi-senior en desarrollo web, frontend, backend Node/Python o soporte IT"
+    ],
+    "dealBreakers": [
+      "Exige más de 4 años de experiencia obligatoria",
+      "Exige inglés fluido o bilingüe conversacional",
+      "Stack principal completamente ajeno al CV (ej. Java, .NET/C#, SAP, COBOL, mobile nativo iOS/Android)",
+      "Trabajo 100% presencial fuera de mi ciudad"
+    ],
+    "minAiScore": 70
+  },
+  "extraFaq": {
+    "disponibilidad horaria": "Full-time, disponibilidad inmediata",
+    "requiere patrocinio de visa": "No"
+  },
+  "cvPdfPath": "cv.pdf"
+}

@@ -1,0 +1,676 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { createInterface } from 'node:readline/promises';
+import { stdin as input, stdout as output } from 'node:process';
+import type { Page } from 'playwright';
+import { JobEvaluatorService } from '../ai/job-evaluator.service.js';
+import { BrowserService } from '../browser/browser.service.js';
+import type { ApplyMode } from '../common/config.schema.js';
+import { ConfigService } from '../common/config.service.js';
+import { AppError, toAppError } from '../common/errors.js';
+import { ConsoleLoggerService } from '../common/logger.js';
+import { RulesFilterService } from '../filter/rules-filter.service.js';
+import { PortalRegistryService } from '../portals/portal-registry.service.js';
+import type { JobPortalAdapter } from '../portals/portal.types.js';
+import { buildJobKey, RunStats, StorageRepository } from '../storage/storage.repository.js';
+import { TelegramBotService } from '../telegram/telegram-bot.service.js';
+
+export interface RunSummary extends RunStats {
+  runId: number;
+  mode: ApplyMode;
+}
+
+/**
+ * Orquestador multi-portal (Computrabajo y Bumeran).
+ * Coordina el pipeline en cascada:
+ *   SQLite dedupe -> Filtro título -> Filtro ubicación/modalidad -> Detalle -> Filtro idioma -> IA -> Postulación.
+ * Recicla Chromium entre búsquedas para controlar el uso de RAM en VPS.
+ */
+@Injectable()
+export class OrchestratorService {
+  constructor(
+    @Inject(ConfigService) private readonly config: ConfigService,
+    @Inject(StorageRepository) private readonly storage: StorageRepository,
+    @Inject(RulesFilterService) private readonly rules: RulesFilterService,
+    @Inject(JobEvaluatorService) private readonly evaluator: JobEvaluatorService,
+    @Inject(BrowserService) private readonly browser: BrowserService,
+    @Inject(PortalRegistryService) private readonly portals: PortalRegistryService,
+    @Inject(ConsoleLoggerService) private readonly logger: ConsoleLoggerService,
+    @Inject(TelegramBotService) private readonly telegram: TelegramBotService,
+  ) {}
+
+  /**
+   * Ejecuta un ciclo completo recorriendo todas las búsquedas activas en private/searches.json.
+   */
+  async runOnce(modeOverride?: ApplyMode): Promise<RunSummary> {
+    const mode = modeOverride ?? this.config.env.APPLY_MODE;
+    const candidate = this.config.loadCandidateBundle();
+    const searches = this.config.loadSearches().filter((entry) => entry.enabled);
+
+    if (searches.length === 0) {
+      throw new AppError('CONFIG_INVALID', 'No hay búsquedas activas en private/searches.json.');
+    }
+
+    const runId = this.storage.startRun(mode);
+    const stats: RunStats = { cardsSeen: 0, newJobs: 0, aiFitCount: 0, appliedCount: 0 };
+    const appliedTodayStart = this.storage.countApplicationsToday();
+    const sessionSeenSignatures = new Set<string>();
+
+    this.telegram.setRunActive(true);
+    this.logger.info(
+      'Run',
+      `🚀 Iniciando búsqueda multi-portal | modo=${mode} | modelo=${this.config.env.LLM_MODEL} | postulaciones hoy=${appliedTodayStart}/${this.config.env.MAX_APPLICATIONS_PER_DAY}`,
+    );
+    await this.telegram.notifyRunStart(runId, mode);
+    await this.telegram.pollOnce();
+
+    try {
+      let page = await this.browser.open();
+      let consecutiveEmptyPages = 0;
+      let softLimitReached = false;
+
+      for (let searchIndex = 0; searchIndex < searches.length; searchIndex++) {
+        const search = searches[searchIndex];
+        if (!search || softLimitReached || this.telegram.isStopRequested()) {
+          break;
+        }
+
+        // Reciclar Chromium al cambiar de búsqueda para liberar memoria acumulada
+        if (searchIndex > 0) {
+          this.logger.info('Browser', '♻️  Reciclando Chromium para liberar memoria RAM...');
+          await this.browser.close();
+          page = await this.browser.open();
+        }
+
+        const adapter = this.portals.getAdapter(search.portal);
+        this.telegram.setCurrentSearchName(search.name);
+        this.logger.info(
+          'Search',
+          `🔍 [${adapter.displayName}] === ${search.name} (máx ${search.maxPages} págs) ===`,
+        );
+
+        await adapter.openSearchUrl(page, search.url);
+        await this.ensureAuthenticatedOrPause(page, adapter, `${adapter.displayName} — ${search.name}`);
+
+        for (let pageNum = 1; pageNum <= search.maxPages; pageNum++) {
+          await this.telegram.pollOnce();
+          if (this.telegram.isStopRequested()) break;
+
+          // Recargar keywords en cada página para reflejar cambios en vivo desde Telegram
+          const keywords = this.config.loadKeywords();
+          const positives = keywords.positive;
+          const negatives = keywords.negative;
+          const languageFilters = keywords.language;
+
+          await this.ensureAuthenticatedOrPause(page, adapter, `${search.id} pág ${pageNum}`);
+          this.logger.info('Search', `📄 [${search.id}] Página ${pageNum}/${search.maxPages}...`);
+
+          const cards = await adapter.scrollAndExtractCards(page);
+          stats.cardsSeen += cards.length;
+          this.logger.info('Search', `🃏 Tarjetas detectadas: ${cards.length}`);
+
+          if (cards.length === 0) {
+            consecutiveEmptyPages += 1;
+            const softBlock = await adapter.detectSoftBlock(page);
+            if (softBlock) {
+              this.logger.warn('Guard', softBlock);
+              this.storage.logEvent('warn', softBlock, 'PORTAL_CHALLENGE', runId);
+            } else {
+              this.logger.warn(
+                'Search',
+                `0 tarjetas detectadas en esta página (racha vacía: ${consecutiveEmptyPages}/3).`,
+              );
+            }
+            if (consecutiveEmptyPages >= 3) {
+              const alert =
+                softBlock ??
+                `3 páginas seguidas con 0 tarjetas en ${adapter.displayName}: posible bloqueo o cambio de DOM.`;
+              if (this.config.env.HEADLESS) {
+                throw new AppError('PORTAL_SELECTOR_EMPTY', alert);
+              }
+              await this.telegram.notifyInterventionNeeded(adapter.displayName, alert);
+              const reply = await this.waitForResume(
+                `\n⚠️  [Guard] ${alert}\n   Revisá Chrome y presioná [ENTER] para seguir o 's' para cancelar: `,
+              );
+              if (reply.toLowerCase() === 's') {
+                this.storage.finishRun(runId, 'cancelled', stats);
+                return { runId, mode, ...stats };
+              }
+              consecutiveEmptyPages = 0;
+            }
+            break;
+          }
+
+          consecutiveEmptyPages = 0;
+
+          // Guardar URL de la página actual del listado antes de abrir detalles individuales
+          const listPageUrl = page.url();
+
+          for (const card of cards) {
+            if (this.telegram.isStopRequested()) break;
+
+            const cardSignature = `${card.portal}|${card.title.toLowerCase()}|${(card.company ?? '').toLowerCase()}`;
+            if (sessionSeenSignatures.has(cardSignature)) {
+              this.logger.info(
+                'Skip',
+                `⏭️  Ya revisada en esta búsqueda: "${card.title}" @ ${card.company ?? 'Empresa'}`,
+              );
+              continue;
+            }
+            sessionSeenSignatures.add(cardSignature);
+
+            const jobKey = buildJobKey(card.portal, card.portalJobId);
+            const existing = this.storage.findJobByKey(jobKey);
+            if (existing && this.shouldSkipExistingJob(existing, candidate.policyHash)) {
+              this.logger.info(
+                'Skip',
+                `⏭️  Ya vista (${existing.status}): "${card.title}" @ ${card.company ?? 'Empresa'}`,
+              );
+              continue;
+            }
+
+            // 1. Filtro rápido de título (0 tokens)
+            const titleEval = this.rules.evaluateTitle(card.title, positives, negatives);
+            if (!titleEval.accepted) {
+              const upserted = this.storage.upsertJob({
+                portal: card.portal,
+                portalJobId: card.portalJobId,
+                url: card.url,
+                title: card.title,
+                company: card.company,
+                location: card.location,
+                searchId: search.id,
+                status: 'rejected_title',
+                matchedKeyword: titleEval.matchedKeyword,
+              });
+              if (upserted.isNew) stats.newJobs += 1;
+              continue;
+            }
+
+            // 2. Filtro local de ubicación y modalidad (0 tokens)
+            const locationEval = this.rules.evaluateLocationAndMode(
+              card.title,
+              card.location,
+              candidate.profile,
+            );
+            if (!locationEval.accepted) {
+              this.logger.info(
+                'Filter',
+                `📍 Descartada localmente (${locationEval.reason}): ${card.title}`,
+              );
+              const upserted = this.storage.upsertJob({
+                portal: card.portal,
+                portalJobId: card.portalJobId,
+                url: card.url,
+                title: card.title,
+                company: card.company,
+                location: card.location,
+                searchId: search.id,
+                status: 'rejected_location',
+                matchedKeyword: titleEval.matchedKeyword,
+              });
+              if (upserted.isNew) stats.newJobs += 1;
+              continue;
+            }
+
+            // 3. Abrir detalle y leer descripción
+            const detail = await adapter.openJobDetail(page, card);
+            if (detail.alreadyApplied) {
+              this.logger.info('Skip', `✅ Ya estabas postulado: "${detail.title}"`);
+              this.storage.upsertJob({
+                portal: detail.portal,
+                portalJobId: detail.portalJobId,
+                url: detail.url,
+                title: detail.title,
+                company: detail.company,
+                location: detail.location,
+                description: detail.description,
+                searchId: search.id,
+                status: 'applied',
+              });
+              continue;
+            }
+
+            if (detail.description.length < 50) {
+              this.logger.warn(
+                'Scraper',
+                `Descripción vacía o demasiado corta para "${detail.title}" (${detail.portalJobId}). Saltando.`,
+              );
+              continue;
+            }
+
+            // 4. Filtro rápido de idioma (0 tokens)
+            const langEval = this.rules.evaluateLanguage(detail.description, languageFilters);
+            if (!langEval.accepted) {
+              this.logger.info(
+                'Filter',
+                `🌐 Descartada por idioma ("${langEval.matchedTerm}"): ${detail.title}`,
+              );
+              const upserted = this.storage.upsertJob({
+                portal: detail.portal,
+                portalJobId: detail.portalJobId,
+                url: detail.url,
+                title: detail.title,
+                company: detail.company,
+                location: detail.location,
+                description: detail.description,
+                searchId: search.id,
+                status: 'rejected_language',
+                matchedKeyword: langEval.matchedTerm,
+              });
+              if (upserted.isNew) stats.newJobs += 1;
+              continue;
+            }
+
+            const upserted = this.storage.upsertJob({
+              portal: detail.portal,
+              portalJobId: detail.portalJobId,
+              url: detail.url,
+              title: detail.title,
+              company: detail.company,
+              location: detail.location,
+              description: detail.description,
+              searchId: search.id,
+              status: 'new',
+              matchedKeyword: titleEval.matchedKeyword,
+            });
+            if (upserted.isNew) stats.newJobs += 1;
+
+            // 5. Evaluación con IA contra CV + perfil (con caché por policyHash)
+            let isFit = false;
+            let score = 0;
+            let summary = '';
+
+            if (existing?.ai_policy_hash === candidate.policyHash && existing.ai_fit !== null) {
+              isFit = existing.ai_fit === 1;
+              score = existing.ai_score ?? 0;
+              summary = existing.ai_summary ?? '';
+              this.logger.info(
+                'AI',
+                `🧠 [CACHÉ · ${isFit ? 'APTA' : 'NO APTA'} ${score}/100] ${detail.title} (${detail.company ?? 'Empresa'})`,
+              );
+            } else {
+              this.logger.info(
+                'AI',
+                `🧠 Evaluando con IA [${adapter.displayName}]: "${detail.title}" @ ${detail.company ?? 'Empresa'}...`,
+              );
+              let evalResult;
+              try {
+                evalResult = await this.evaluator.evaluate(
+                  {
+                    portal: detail.portal,
+                    portalJobId: detail.portalJobId,
+                    jobKey: upserted.jobKey,
+                    title: detail.title,
+                    company: detail.company,
+                    location: detail.location,
+                    description: detail.description,
+                  },
+                  candidate,
+                );
+              } catch (evalError) {
+                const appError = toAppError(evalError);
+                if (appError.code === 'LLM_AUTH_ERROR') throw appError;
+                this.logger.error(
+                  'AI',
+                  `Falló evaluación de "${detail.title}": ${appError.message}. Continuando...`,
+                  appError.code,
+                );
+                this.storage.logEvent('error', appError.message, appError.code, runId);
+                continue;
+              }
+
+              isFit = evalResult.fit;
+              score = evalResult.score;
+              summary = evalResult.summary;
+
+              const nextStatus = !isFit
+                ? 'rejected_ai'
+                : detail.canApply
+                  ? 'ai_fit'
+                  : 'external_fit';
+
+              this.storage.saveAiEvaluation({
+                jobKey: upserted.jobKey,
+                fit: isFit,
+                score,
+                summary,
+                reasoningJson: JSON.stringify(evalResult),
+                policyHash: candidate.policyHash,
+                status: nextStatus,
+              });
+
+              if (isFit) {
+                this.logger.success(
+                  'AI',
+                  `✨ [APTA · Puntaje ${score}/100] ${detail.title} @ ${detail.company ?? 'Empresa'} — ${summary}`,
+                );
+              } else {
+                this.logger.info(
+                  'AI',
+                  `🚫 [NO APTA · Puntaje ${score}/100] ${detail.title} @ ${detail.company ?? 'Empresa'} — ${summary}`,
+                );
+              }
+            }
+
+            if (!isFit) continue;
+            stats.aiFitCount += 1;
+
+            if (!detail.canApply) {
+              this.logger.info('Apply', `🔗 Oferta apta sin botón directo: ${detail.url}`);
+              await this.telegram.notifyJobMatch({
+                portal: detail.portal,
+                title: detail.title,
+                company: detail.company,
+                location: detail.location,
+                score,
+                summary,
+                url: detail.url,
+                kind: 'external_fit',
+              });
+              continue;
+            }
+
+            if (mode === 'dry-run') {
+              this.logger.success('DryRun', `📝 Apta (${score}/100): ${detail.url}`);
+              await this.telegram.notifyJobMatch({
+                portal: detail.portal,
+                title: detail.title,
+                company: detail.company,
+                location: detail.location,
+                score,
+                summary,
+                url: detail.url,
+                kind: 'dry-run',
+              });
+              continue;
+            }
+
+            // 6. Verificar topes y postular
+            const totalToday = appliedTodayStart + stats.appliedCount;
+            if (stats.appliedCount >= this.config.env.MAX_APPLICATIONS_PER_RUN) {
+              this.logger.warn(
+                'Apply',
+                `Límite por búsqueda alcanzado (${this.config.env.MAX_APPLICATIONS_PER_RUN}).`,
+              );
+              softLimitReached = true;
+              break;
+            }
+            if (totalToday >= this.config.env.MAX_APPLICATIONS_PER_DAY) {
+              this.logger.warn(
+                'Apply',
+                `Límite diario alcanzado (${this.config.env.MAX_APPLICATIONS_PER_DAY}).`,
+              );
+              softLimitReached = true;
+              break;
+            }
+
+            const applyResult = await adapter.applyToCurrentJob(
+              page,
+              {
+                portal: detail.portal,
+                portalJobId: detail.portalJobId,
+                jobKey: upserted.jobKey,
+                title: detail.title,
+                company: detail.company,
+                location: detail.location,
+                description: detail.description,
+              },
+              candidate,
+              mode,
+              runId,
+            );
+
+            if (applyResult.status === 'submitted') {
+              stats.appliedCount += 1;
+              await this.telegram.notifyApplicationSubmitted({
+                portal: detail.portal,
+                title: detail.title,
+                company: detail.company,
+                score,
+                url: detail.url,
+                stepsCompleted: applyResult.stepsCompleted,
+              });
+            }
+          }
+
+          if (softLimitReached || this.telegram.isStopRequested()) break;
+
+          // Volver a la página del listado para avanzar a la siguiente página
+          if (pageNum < search.maxPages) {
+            if (page.url() !== listPageUrl) {
+              await adapter.openSearchUrl(page, listPageUrl);
+            }
+            const movedNext = await adapter.goToNextPage(page, pageNum);
+            if (!movedNext) {
+              this.logger.info('Search', '⏹️  Fin de resultados para esta búsqueda.');
+              break;
+            }
+          }
+        }
+      }
+
+      if (this.telegram.isStopRequested()) {
+        this.storage.finishRun(runId, 'cancelled', stats);
+        this.logger.warn(
+          'Run',
+          `🛑 Búsqueda detenida por pedido en Telegram | tarjetas=${stats.cardsSeen} | nuevas=${stats.newJobs} | aptas IA=${stats.aiFitCount} | postuladas=${stats.appliedCount}`,
+        );
+        await this.telegram.notifyRunFinished(runId, stats, 'detenida manualmente');
+        return { runId, mode, ...stats };
+      }
+
+      this.storage.finishRun(runId, 'completed', stats);
+      this.logger.success(
+        'Run',
+        `🏁 Búsqueda finalizada | tarjetas=${stats.cardsSeen} | nuevas=${stats.newJobs} | aptas IA=${stats.aiFitCount} | postuladas=${stats.appliedCount}`,
+      );
+      await this.telegram.notifyRunFinished(runId, stats);
+      return { runId, mode, ...stats };
+    } catch (error) {
+      const appError = toAppError(error);
+      const isBrowserClosedByUser =
+        /target page, context or browser has been closed|browser has been closed/i.test(
+          appError.message,
+        );
+
+      if (isBrowserClosedByUser) {
+        this.storage.finishRun(runId, 'cancelled', stats);
+        this.logger.info(
+          'Run',
+          `Navegador cerrado manualmente. Búsqueda detenida de forma limpia | tarjetas=${stats.cardsSeen} | nuevas=${stats.newJobs} | aptas IA=${stats.aiFitCount} | postuladas=${stats.appliedCount}`,
+        );
+        return { runId, mode, ...stats };
+      }
+
+      this.storage.finishRun(runId, 'failed', stats, {
+        code: appError.code,
+        message: appError.message,
+      });
+      this.storage.logEvent('error', appError.message, appError.code, runId);
+      throw appError;
+    } finally {
+      this.telegram.setRunActive(false);
+    }
+  }
+
+  /**
+   * Postula directamente a una URL puntual de Computrabajo o Bumeran ignorando filtros locales e IA.
+   */
+  async applyByUrl(rawUrl: string, mode: ApplyMode = 'fill-and-pause'): Promise<void> {
+    const adapter = this.portals.resolveAdapterFromUrl(rawUrl);
+    const candidate = this.config.loadCandidateBundle();
+
+    this.telegram.setRunActive(true);
+    try {
+      const page = await this.browser.open();
+      this.logger.info('ApplyUrl', `🔗 [${adapter.displayName}] Abriendo oferta puntual: ${rawUrl}`);
+      const detail = await adapter.openDirectJobUrl(page, rawUrl);
+
+      if (!detail) {
+        throw new AppError(
+          'CONFIG_INVALID',
+          `No se pudo extraer un ID de oferta válido desde: ${rawUrl}`,
+        );
+      }
+
+      await this.ensureAuthenticatedOrPause(page, adapter, `ApplyUrl (${adapter.displayName})`);
+      this.logger.info(
+        'ApplyUrl',
+        `📌 "${detail.title}" @ ${detail.company ?? 'Empresa'} (${detail.portal}:${detail.portalJobId})`,
+      );
+
+      const upserted = this.storage.upsertJob({
+        portal: detail.portal,
+        portalJobId: detail.portalJobId,
+        url: detail.url,
+        title: detail.title,
+        company: detail.company,
+        location: detail.location,
+        description: detail.description,
+        status: 'ai_fit',
+      });
+
+      const result = await adapter.applyToCurrentJob(
+        page,
+        {
+          portal: detail.portal,
+          portalJobId: detail.portalJobId,
+          jobKey: upserted.jobKey,
+          title: detail.title,
+          company: detail.company,
+          location: detail.location,
+          description: detail.description,
+        },
+        candidate,
+        mode,
+        null,
+      );
+
+      if (result.status === 'submitted') {
+        await this.telegram.notifyApplicationSubmitted({
+          portal: detail.portal,
+          title: detail.title,
+          company: detail.company,
+          score: 100,
+          url: detail.url,
+          stepsCompleted: result.stepsCompleted,
+        });
+      } else if (result.status === 'already_applied') {
+        await this.telegram.notifyInterventionNeeded(
+          `ApplyUrl — ${detail.title}`,
+          'Ya estabas postulado a esta oferta.',
+        );
+      } else if (result.status !== 'cancelled') {
+        await this.telegram.notifyInterventionNeeded(
+          `ApplyUrl — ${detail.title}`,
+          result.errorMessage ?? `La postulación finalizó en estado "${result.status}".`,
+        );
+      }
+
+      this.logger.info(
+        'ApplyUrl',
+        `🏁 Resultado para ${upserted.jobKey}: status=${result.status} | pasos=${result.stepsCompleted}`,
+      );
+    } finally {
+      this.telegram.setRunActive(false);
+    }
+  }
+
+  /** Determina si una oferta ya guardada en SQLite debe omitirse para evitar clics y tokens repetidos. */
+  private shouldSkipExistingJob(
+    existing: { status: string; reviewed_by: string; ai_policy_hash: string | null },
+    policyHash: string,
+  ): boolean {
+    if (existing.status === 'applied' || existing.reviewed_by === 'human') return true;
+    if (
+      existing.status === 'rejected_title' ||
+      existing.status === 'rejected_location' ||
+      existing.status === 'rejected_language'
+    ) {
+      return true;
+    }
+    return (
+      existing.ai_policy_hash === policyHash &&
+      (existing.status === 'rejected_ai' || existing.status === 'external_fit')
+    );
+  }
+
+  /** Verifica sesión y ausencia de CAPTCHA en el portal actual; pausa en modo visible/noVNC o aborta limpio en headless. */
+  private async ensureAuthenticatedOrPause(
+    page: Page,
+    adapter: JobPortalAdapter,
+    contextLabel: string,
+  ): Promise<void> {
+    let authState = await adapter.checkAuthState(page);
+    if (authState === 'authenticated') return;
+
+    if (this.config.env.HEADLESS) {
+      throw new AppError(
+        authState === 'challenge' ? 'PORTAL_CHALLENGE' : 'PORTAL_AUTH_REQUIRED',
+        `[${contextLabel}] Sesión de ${adapter.displayName} requerida o desafío/CAPTCHA detectado en modo headless.`,
+      );
+    }
+
+    if (authState === 'auth_required') {
+      await page.goto(adapter.loginUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    }
+
+    const warningMessage =
+      authState === 'challenge'
+        ? `[${contextLabel}] ${adapter.displayName} pidió resolver un desafío/CAPTCHA en Chrome.`
+        : `[${contextLabel}] Sesión de ${adapter.displayName} requerida. Iniciá sesión en Chrome (o vía noVNC).`;
+
+    this.logger.warn('Guard', warningMessage);
+    await this.telegram.notifyInterventionNeeded(
+      contextLabel,
+      `${warningMessage}\n\nCuando termines en Chrome/noVNC, respondé "listo" o "continuar" acá para reanudar.`,
+    );
+
+    await this.waitForResume(
+      `\n🛡️  Resolvé el login/CAPTCHA de ${adapter.displayName} en Chrome (o noVNC) y presioná [ENTER] — o respondé "listo" en Telegram — para reanudar... `,
+    );
+
+    authState = await adapter.checkAuthState(page);
+    if (authState !== 'authenticated') {
+      throw new AppError(
+        authState === 'challenge' ? 'PORTAL_CHALLENGE' : 'PORTAL_AUTH_REQUIRED',
+        `No se pudo confirmar la sesión activa en ${adapter.displayName} tras la pausa.`,
+      );
+    }
+    this.logger.success('Guard', `Sesión en ${adapter.displayName} revalidada. Reanudando búsqueda...`);
+  }
+
+  /** Espera confirmación humana por consola ([ENTER]) o por Telegram ("listo") sin exigir TTY en Docker. */
+  private async waitForResume(consolePrompt: string): Promise<string> {
+    if (!this.telegram.isEnabled) {
+      return this.promptUser(consolePrompt);
+    }
+    if (!process.stdin.isTTY) {
+      this.logger.info('Guard', 'Esperando confirmación "listo" en Telegram...');
+      return (await this.telegram.waitForHumanIntervention()) ?? '';
+    }
+
+    const abortController = new AbortController();
+    const consolePromise = this.promptUser(consolePrompt, abortController.signal);
+    const telegramPromise = this.telegram.waitForHumanIntervention().then((reply) => {
+      abortController.abort();
+      return reply ?? '';
+    });
+    return Promise.race([consolePromise, telegramPromise]);
+  }
+
+  /** Lee una respuesta por teclado en consola local con soporte de cancelación vía AbortSignal. */
+  private async promptUser(message: string, signal?: AbortSignal): Promise<string> {
+    const readlineInterface = createInterface({ input, output });
+    try {
+      const answer = signal
+        ? await readlineInterface.question(message, { signal })
+        : await readlineInterface.question(message);
+      return answer.trim();
+    } catch {
+      return '';
+    } finally {
+      readlineInterface.close();
+    }
+  }
+}
