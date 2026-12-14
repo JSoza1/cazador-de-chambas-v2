@@ -148,4 +148,70 @@ describe('AI Module (OpenAI-compatible)', () => {
     assert.equal(plan.needsHuman, true);
     assert.equal(plan.answers[0]?.confidence, 'low');
   });
+
+  it('interpreta respuestas libres por Telegram y persiste hechos en memoria (candidate_memory)', async () => {
+    const mockFetch: FetchLike = (async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  action: 'fill',
+                  answers: [
+                    {
+                      fieldKey: 's3_f4',
+                      value: '24',
+                      reasoning: '2 años equivalen a 24 meses.',
+                    },
+                  ],
+                  learnedFacts: [
+                    {
+                      key: 'experiencia con herramientas de ia',
+                      value: '24 meses (2 años)',
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as FetchLike;
+
+    const reasoner = new FormReasonerService(new LlmClient(config, mockFetch), storage);
+    const resolution = await reasoner.interpretHumanReply(
+      'pone 2 años',
+      [
+        {
+          fieldKey: 's3_f4',
+          type: 'number',
+          label: '¿Cuántos meses de experiencia tenés con herramientas de IA?',
+          required: true,
+        },
+      ],
+      {
+        portal: 'indeed',
+        portalJobId: 'abc123456789',
+        jobKey: 'indeed:abc123456789',
+        title: 'Desarrollador Full Stack',
+        company: 'Acme',
+        location: 'Remoto',
+        description: 'Descripción de prueba.',
+      },
+      MOCK_CANDIDATE,
+    );
+
+    assert.equal(resolution.action, 'fill');
+    assert.equal(resolution.answers[0]?.value, '24');
+    assert.equal(resolution.learnedFacts.length, 1);
+
+    const saved = storage.upsertCandidateFact(
+      resolution.learnedFacts[0]!.key,
+      resolution.learnedFacts[0]!.value,
+      'telegram',
+    );
+    assert.equal(storage.listCandidateFacts().some((f) => f.factKey === saved.factKey), true);
+    assert.equal(storage.deleteCandidateFact(saved.factKey), true);
+  });
 });

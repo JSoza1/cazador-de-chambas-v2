@@ -53,6 +53,33 @@ export interface FormStepPlan {
   humanReason: string | null;
 }
 
+const HumanReplyInterpretationSchema = z.object({
+  action: z.enum(['fill', 'continue', 'cancel']),
+  answers: z
+    .array(
+      z.object({
+        fieldKey: z.string(),
+        value: z.string(),
+        reasoning: z.string().default(''),
+      }),
+    )
+    .default([]),
+  learnedFacts: z
+    .array(
+      z.object({
+        key: z.string().min(2),
+        value: z.string().min(1),
+      }),
+    )
+    .default([]),
+});
+
+export interface HumanReplyResolution {
+  action: 'fill' | 'continue' | 'cancel';
+  answers: FormAnswer[];
+  learnedFacts: Array<{ key: string; value: string }>;
+}
+
 /**
  * Normaliza etiquetas de preguntas de formulario para reutilizar respuestas en SQLite (answer_cache).
  */
@@ -132,10 +159,20 @@ export class FormReasonerService {
       };
     }
 
+    const learnedFacts = this.storage.listCandidateFacts();
+    const learnedFactsBlock =
+      learnedFacts.length > 0
+        ? [
+            '=== DATOS EXTRA APRENDIDOS DEL CANDIDATO (MEMORIA PERSISTENTE) ===',
+            ...learnedFacts.map((fact) => `- ${fact.factKey}: ${fact.factValue}`),
+            '',
+          ]
+        : [];
+
     const systemPrompt = [
       'Eres un asistente experto que completa preguntas de postulación en portales de empleo (Computrabajo, Bumeran e Indeed) en nombre del candidato.',
       'REGLAS ESTRICTAS:',
-      '1. Basate ÚNICAMENTE en el CV y el perfil JSON del candidato. Nunca inventes años de experiencia, títulos, certificaciones ni datos legales.',
+      '1. Basate ÚNICAMENTE en el CV, el perfil JSON y los "DATOS EXTRA APRENDIDOS (MEMORIA PERSISTENTE)" del candidato. Nunca inventes años de experiencia, títulos, certificaciones ni datos legales.',
       '2. Para campos tipo "select" o "radio", el valor "value" DEBE ser exactamente una de las opciones listadas en "options". Si el candidato tiene disponibilidad inmediata (`noticePeriodDays: 0`) y las opciones son rangos de tiempo (ej. "1 semana", "Entre 2 y 3 semanas", "Más de 4 semanas"), elegí la opción más corta disponible ("1 semana").',
       '3. Para campos tipo "number" O cualquier pregunta que pida una cifra numérica (remuneración pretendida, expectativa salarial, años de experiencia, cantidad, aunque el input sea tipo "text"), devolvé ÚNICAMENTE dígitos enteros sin puntos, sin comas, sin símbolos ni texto de moneda (ej. "2200000", "1200", "3", "0"). Si el candidato no tiene experiencia en esa tecnología, devolvé "0".',
       '3b. REGLA SALARIAL INTELIGENTE: en preguntas de salario/remuneración pretendida, revisá primero la descripción de la oferta. Las cifras del perfil (`min`/`desired`) son referencia full-time; si la oferta es medio tiempo (part-time), escalá proporcionalmente al 50%. Si la oferta ya declara un sueldo fijo o rango salarial mayor o igual al mínimo proporcional, respondé con ese monto ofrecido (o el límite superior del rango ofrecido si es menor que "desired") para evitar descartes automáticos. Solo usá "desired" cuando la oferta no mencione salario.',
@@ -157,6 +194,7 @@ export class FormReasonerService {
       '=== CANDIDATO ===',
       JSON.stringify(candidate.profile, null, 2),
       '',
+      ...learnedFactsBlock,
       '=== CV ===',
       candidate.cvText.slice(0, 6000),
       '',
@@ -213,5 +251,89 @@ export class FormReasonerService {
       needsHuman,
       humanReason,
     };
+  }
+
+  /**
+   * Interpreta una respuesta libre enviada por el usuario en Telegram/consola (ej. "pone 24", "2 años", "Sí")
+   * frente a los campos con duda, devuelve los valores exactos a completar y extrae hechos reutilizables
+   * para guardar en la memoria persistente del candidato (`candidate_memory`).
+   */
+  async interpretHumanReply(
+    userReply: string,
+    pendingFields: PortalFormField[],
+    job: JobContext,
+    candidate: CandidateBundle,
+  ): Promise<HumanReplyResolution> {
+    const systemPrompt = [
+      'Eres un asistente que interpreta la respuesta en lenguaje natural del candidato (enviada por Telegram) para completar campos pendientes de un formulario de postulación.',
+      'REGLAS:',
+      '1. Si el usuario pide cancelar/saltar/descartar la oferta -> devolvé action="cancel".',
+      '2. Si el usuario solo dice que ya lo completó manualmente en el navegador ("continuar", "listo", "ya está") sin dar un dato -> devolvé action="continue".',
+      '3. Si el usuario da uno o más datos (ej. "pone 2", "2 años", "24 meses", "Sí", "No", "en la primera 24 y en la segunda Sí") -> devolvé action="fill" con los valores exactos adaptados a cada campo en "answers":',
+      '   - Si la pregunta pide MESES y el usuario dice "2 años", convertí a "24" (solo dígitos enteros si es numérico).',
+      '   - Si la pregunta pide AÑOS y el usuario dice "18 meses", convertí a "1" o "2" según corresponda (solo dígitos enteros si es numérico).',
+      '   - Si el campo es "select" o "radio", "value" DEBE coincidir exactamente con una de las opciones listadas en "options".',
+      '4. En "learnedFacts", extraé cada dato nuevo como un hecho general reutilizable para futuras postulaciones (clave descriptiva corta en español, ej. "experiencia con herramientas de ia (chatgpt, copilot, devin, windsurf)" y valor claro, ej. "24 meses (2 años)").',
+      '5. Respondé ÚNICAMENTE con JSON válido:',
+      '{ "action": "fill"|"continue"|"cancel", "answers": [{ "fieldKey": "...", "value": "...", "reasoning": "..." }], "learnedFacts": [{ "key": "...", "value": "..." }] }',
+    ].join('\n');
+
+    const userPrompt = [
+      `Portal: ${job.portal} | Oferta: ${job.title} @ ${job.company ?? 'Empresa'}`,
+      `Candidato: ${candidate.profile.fullName}`,
+      '',
+      '=== CAMPOS PENDIENTES ===',
+      JSON.stringify(pendingFields, null, 2),
+      '',
+      '=== RESPUESTA DEL USUARIO EN TELEGRAM ===',
+      userReply,
+    ].join('\n');
+
+    const parsed = await this.llm.completeJson(
+      [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      HumanReplyInterpretationSchema,
+      { temperature: 0.1, maxTokens: 2048 },
+    );
+
+    const fieldMap = new Map(pendingFields.map((field) => [field.fieldKey, field]));
+    const answers: FormAnswer[] = [];
+
+    for (const item of parsed.answers) {
+      const field = fieldMap.get(item.fieldKey);
+      if (!field) continue;
+
+      let resolvedValue = item.value.trim();
+      if (field.options?.length && !field.options.includes(resolvedValue)) {
+        const matchedOption = field.options.find(
+          (opt) => opt.toLowerCase() === resolvedValue.toLowerCase(),
+        );
+        if (matchedOption) {
+          resolvedValue = matchedOption;
+        }
+      }
+
+      answers.push({
+        fieldKey: item.fieldKey,
+        value: resolvedValue,
+        confidence: 'high',
+        reasoning: item.reasoning || `Respondido por el usuario vía Telegram ("${userReply}").`,
+        source: 'human',
+      });
+    }
+
+    return {
+      action: parsed.action,
+      answers,
+      learnedFacts: parsed.learnedFacts,
+    };
+  }
+
+  /** Guarda una respuesta confirmada por el usuario en el caché de preguntas (`answer_cache`). */
+  saveLearnedAnswer(field: PortalFormField, value: string): void {
+    const cacheKey = normalizeQuestionKey(field.label, field.type);
+    this.storage.saveCachedAnswer(cacheKey, field.type, value, 'human');
   }
 }

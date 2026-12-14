@@ -344,7 +344,16 @@ export class PortalFormFillerService {
     }
 
     if (plan.needsHuman) {
-      return this.handleHumanIntervention(applicationId, stepIndex - 1, job, plan, fieldByKey);
+      return this.handleHumanIntervention(
+        page,
+        applicationId,
+        stepIndex,
+        stepIndex - 1,
+        job,
+        candidate,
+        plan,
+        fieldByKey,
+      );
     }
 
     return null;
@@ -465,11 +474,14 @@ export class PortalFormFillerService {
     }
   }
 
-  /** Pausa y solicita intervención humana por consola/Telegram detallando los campos con baja confianza. */
+  /** Pausa y solicita intervención humana por consola/Telegram; interpreta respuestas en lenguaje natural, completa el formulario y guarda en memoria. */
   private async handleHumanIntervention(
+    page: Page,
     applicationId: number,
+    stepIndex: number,
     stepsCompleted: number,
     job: JobContext,
+    candidate: CandidateBundle,
     plan: FormStepPlan,
     fieldByKey: Map<string, PortalFormField>,
   ): Promise<PortalApplyResult | null> {
@@ -478,8 +490,17 @@ export class PortalFormFillerService {
       .filter((answer) => answer.confidence === 'low')
       .map((answer) => fieldByKey.get(answer.fieldKey))
       .filter((field): field is PortalFormField => Boolean(field));
+    const answeredKeys = new Set(plan.answers.map((answer) => answer.fieldKey));
+    const missingRequiredFields = Array.from(fieldByKey.values()).filter(
+      (field) => field.required && !answeredKeys.has(field.fieldKey),
+    );
+    const pendingFields = Array.from(
+      new Map(
+        [...lowConfidenceFields, ...missingRequiredFields].map((field) => [field.fieldKey, field]),
+      ).values(),
+    );
 
-    const summaryLines = lowConfidenceFields.map((field) => {
+    const summaryLines = pendingFields.map((field) => {
       const opts = field.options?.length ? ` (Opciones: ${field.options.join(' / ')})` : '';
       return `• ${field.label}${opts}`;
     });
@@ -488,9 +509,7 @@ export class PortalFormFillerService {
       reason,
       ...(summaryLines.length > 0 ? ['', 'Campos con duda:', ...summaryLines] : []),
       '',
-      this.config.env.HEADLESS
-        ? 'En modo headless respondé "saltar" o "cancelar" para omitir esta oferta.'
-        : 'Corregilo en Chrome y respondé "continuar", o "saltar" / "cancelar" para omitir.',
+      'Respondé directamente con el dato (ej. "24", "2 años", "Sí") para que lo complete y lo guarde en mi memoria, "continuar" si ya lo cargaste en Chrome, o "saltar" / "cancelar" para omitir.',
     ].join('\n');
 
     this.logger.warn('Apply', `[${job.portal}] Intervención humana requerida: ${reason}`);
@@ -512,12 +531,96 @@ export class PortalFormFillerService {
 
     const decision = await this.waitForHumanDecision(
       `⚠️  [${job.portal}] ${reason}\n` +
-        `   Completá en Chrome y presioná [ENTER] (o respondé por Telegram), o 's' para cancelar: `,
+        `   Respondé con el dato (ej. "24", "2 años", "Sí"), [ENTER] si ya lo completaste en Chrome, o 'saltar' para cancelar: `,
     );
-    if (this.isCancelDecision(decision)) {
+
+    if (decision === '__STOP_RUN__') {
+      this.storage.updateApplication(applicationId, 'cancelled', stepsCompleted);
+      return { status: 'cancelled', stepsCompleted };
+    }
+
+    if (decision === '__TIMEOUT__') {
+      this.storage.updateApplication(applicationId, 'cancelled', stepsCompleted);
+      this.storage.updateJobStatus(job.jobKey, 'new', 'auto');
+      this.logger.warn(
+        'Apply',
+        `⏱️ [${job.portal}] Tiempo agotado esperando respuesta para "${job.title}". Queda pendiente para reintentar y continúo buscando.`,
+      );
+      await this.telegram.notifyInterventionNeeded(
+        `${job.portal} — ${job.title}`,
+        '⏱️ Tiempo agotado esperando respuesta. Omito esta oferta por ahora (queda pendiente para volver a preguntar) y sigo buscando.',
+      );
+      return { status: 'cancelled', stepsCompleted };
+    }
+
+    const normalizedDecision = decision
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    if (['s', 'saltar', 'cancelar', 'omitir', 'descartar'].includes(normalizedDecision)) {
       this.storage.updateApplication(applicationId, 'cancelled', stepsCompleted);
       this.storage.updateJobStatus(job.jobKey, 'skipped', 'human');
       return { status: 'cancelled', stepsCompleted };
+    }
+
+    if (
+      normalizedDecision === '' ||
+      ['continuar', 'listo', 'ok', 'seguir'].includes(normalizedDecision) ||
+      pendingFields.length === 0
+    ) {
+      return null;
+    }
+
+    // Razonar la respuesta libre del usuario, completar los campos en el DOM y guardar en memoria persistente
+    const interpreted = await this.reasoner.interpretHumanReply(
+      decision,
+      pendingFields,
+      job,
+      candidate,
+    );
+
+    if (interpreted.action === 'cancel') {
+      this.storage.updateApplication(applicationId, 'cancelled', stepsCompleted);
+      this.storage.updateJobStatus(job.jobKey, 'skipped', 'human');
+      return { status: 'cancelled', stepsCompleted };
+    }
+
+    if (interpreted.action === 'fill' && interpreted.answers.length > 0) {
+      const appliedDetails: string[] = [];
+      for (const answer of interpreted.answers) {
+        const field = fieldByKey.get(answer.fieldKey);
+        if (!field || !answer.value.trim()) continue;
+
+        await this.applyFieldValue(page, field, answer);
+        this.storage.recordApplicationAnswer({
+          applicationId,
+          stepIndex,
+          fieldKey: answer.fieldKey,
+          fieldLabel: field.label,
+          fieldType: field.type,
+          answerValue: answer.value,
+          confidence: 'high',
+          reasoning: answer.reasoning,
+          source: 'human',
+        });
+        this.reasoner.saveLearnedAnswer(field, answer.value);
+        appliedDetails.push(`${field.label} => "${answer.value}"`);
+        this.logger.success(
+          'Apply',
+          `🧠 [${job.portal}] Dato interpretado desde Telegram: "${field.label}" => "${answer.value}"`,
+        );
+      }
+
+      for (const fact of interpreted.learnedFacts) {
+        const saved = this.storage.upsertCandidateFact(fact.key, fact.value, 'telegram');
+        appliedDetails.push(`Memoria guardada: ${saved.factKey} = ${saved.factValue}`);
+      }
+
+      if (appliedDetails.length > 0) {
+        await this.telegram.notifyMemoryApplied(`${job.portal} — ${job.title}`, appliedDetails);
+      }
     }
 
     return null;
@@ -563,7 +666,7 @@ export class PortalFormFillerService {
   private async waitForHumanDecision(consolePrompt: string): Promise<string> {
     if ((this.config.env.HEADLESS || !process.stdin.isTTY) && this.telegram.isEnabled) {
       this.logger.info('Apply', 'Esperando respuesta en Telegram...');
-      return (await this.telegram.waitForHumanIntervention()) ?? 's';
+      return (await this.telegram.waitForHumanIntervention()) ?? '__TIMEOUT__';
     }
     if (!this.telegram.isEnabled) {
       return this.promptUser(`\n${consolePrompt}`);
@@ -573,7 +676,7 @@ export class PortalFormFillerService {
     const consolePromise = this.promptUser(`\n${consolePrompt}`, abortController.signal);
     const telegramPromise = this.telegram.waitForHumanIntervention().then((reply) => {
       abortController.abort();
-      return reply ?? 's';
+      return reply ?? '__TIMEOUT__';
     });
     return Promise.race([consolePromise, telegramPromise]);
   }

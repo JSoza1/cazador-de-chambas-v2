@@ -1,7 +1,8 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { z } from 'zod';
 import type { PortalId } from '../common/config.schema.js';
 import type { CandidateBundle } from '../common/config.service.js';
+import { StorageRepository } from '../storage/storage.repository.js';
 import { LlmClient } from './llm.client.js';
 
 export const JobEvaluationSchema = z.object({
@@ -30,7 +31,10 @@ export interface JobContext {
  */
 @Injectable()
 export class JobEvaluatorService {
-  constructor(@Inject(LlmClient) private readonly llm: LlmClient) {}
+  constructor(
+    @Inject(LlmClient) private readonly llm: LlmClient,
+    @Optional() @Inject(StorageRepository) private readonly storage?: StorageRepository,
+  ) {}
 
   /**
    * Envía el CV, el perfil estructurado y la descripción de la oferta al LLM
@@ -55,10 +59,21 @@ export class JobEvaluatorService {
       '}',
     ].join('\n');
 
+    const learnedFacts = this.storage?.listCandidateFacts() ?? [];
+    const learnedFactsBlock =
+      learnedFacts.length > 0
+        ? [
+            '=== DATOS EXTRA APRENDIDOS DEL CANDIDATO (MEMORIA) ===',
+            ...learnedFacts.map((fact) => `- ${fact.factKey}: ${fact.factValue}`),
+            '',
+          ]
+        : [];
+
     const userPrompt = [
       '=== PERFIL DEL CANDIDATO ===',
       JSON.stringify(candidate.profile, null, 2),
       '',
+      ...learnedFactsBlock,
       '=== CV DEL CANDIDATO ===',
       candidate.cvText.slice(0, 4500),
       '',

@@ -56,6 +56,7 @@ export class OrchestratorService {
     const sessionSeenSignatures = new Set<string>();
 
     this.telegram.setRunActive(true);
+    this.telegram.setStopHandler(() => this.browser.close());
     this.logger.info(
       'Run',
       `🚀 Iniciando búsqueda multi-portal | modo=${mode} | modelo=${this.config.env.LLM_MODEL} | postulaciones hoy=${appliedTodayStart}/${this.config.env.MAX_APPLICATIONS_PER_DAY}`,
@@ -508,6 +509,16 @@ export class OrchestratorService {
       await this.telegram.notifyRunFinished(runId, stats);
       return { runId, mode, ...stats };
     } catch (error) {
+      if (this.telegram.isStopRequested()) {
+        this.storage.finishRun(runId, 'cancelled', stats);
+        this.logger.warn(
+          'Run',
+          `🛑 Búsqueda detenida inmediatamente por pedido en Telegram | tarjetas=${stats.cardsSeen} | nuevas=${stats.newJobs} | aptas IA=${stats.aiFitCount} | postuladas=${stats.appliedCount}`,
+        );
+        await this.telegram.notifyRunFinished(runId, stats, 'detenida manualmente');
+        return { runId, mode, ...stats };
+      }
+
       const appError = toAppError(error);
       const isBrowserClosedByUser =
         /target page, context or browser has been closed|browser has been closed/i.test(
@@ -530,6 +541,7 @@ export class OrchestratorService {
       this.storage.logEvent('error', appError.message, appError.code, runId);
       throw appError;
     } finally {
+      this.telegram.setStopHandler(null);
       this.telegram.setRunActive(false);
     }
   }
@@ -551,6 +563,7 @@ export class OrchestratorService {
       target === 'all' ? this.portals.listAdapters() : [this.portals.getAdapter(target)];
 
     this.telegram.setRunActive(true);
+    this.telegram.setStopHandler(() => this.browser.close());
     try {
       const page = await this.browser.open({ forceVisible: true });
 
@@ -575,6 +588,7 @@ export class OrchestratorService {
         );
       }
     } finally {
+      this.telegram.setStopHandler(null);
       this.telegram.setRunActive(false);
     }
   }
@@ -587,6 +601,7 @@ export class OrchestratorService {
     const candidate = this.config.loadCandidateBundle();
 
     this.telegram.setRunActive(true);
+    this.telegram.setStopHandler(() => this.browser.close());
     try {
       const page = await this.browser.open();
       this.logger.info('ApplyUrl', `🔗 [${adapter.displayName}] Abriendo oferta puntual: ${rawUrl}`);
@@ -658,6 +673,7 @@ export class OrchestratorService {
         `🏁 Resultado para ${upserted.jobKey}: status=${result.status} | pasos=${result.stepsCompleted}`,
       );
     } finally {
+      this.telegram.setStopHandler(null);
       this.telegram.setRunActive(false);
     }
   }

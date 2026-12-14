@@ -120,6 +120,13 @@ export class SqliteService implements OnApplicationShutdown {
         value TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS candidate_memory (
+        fact_key TEXT PRIMARY KEY,
+        fact_value TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'telegram',
+        updated_at TEXT NOT NULL
+      );
     `);
   }
 

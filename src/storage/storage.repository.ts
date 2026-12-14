@@ -318,6 +318,56 @@ export class StorageRepository {
       );
   }
 
+  // --- Memoria persistente de datos extra del candidato (aprendidos por Telegram o editados) ---
+  listCandidateFacts(): Array<{ factKey: string; factValue: string; source: string; updatedAt: string }> {
+    const rows = this.sqlite.db
+      .prepare(
+        `SELECT fact_key, fact_value, source, updated_at
+         FROM candidate_memory
+         ORDER BY updated_at DESC`,
+      )
+      .all() as Array<{
+      fact_key: string;
+      fact_value: string;
+      source: string;
+      updated_at: string;
+    }>;
+    return rows.map((row) => ({
+      factKey: row.fact_key,
+      factValue: row.fact_value,
+      source: row.source,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  upsertCandidateFact(
+    rawKey: string,
+    rawValue: string,
+    source: 'telegram' | 'console' | 'manual' = 'telegram',
+  ): { factKey: string; factValue: string } {
+    const factKey = rawKey.trim().toLowerCase().replace(/\s+/g, ' ');
+    const factValue = rawValue.trim();
+    this.sqlite.db
+      .prepare(
+        `INSERT INTO candidate_memory (fact_key, fact_value, source, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(fact_key) DO UPDATE SET
+           fact_value = excluded.fact_value,
+           source = excluded.source,
+           updated_at = excluded.updated_at`,
+      )
+      .run(factKey, factValue, source, this.nowIso());
+    return { factKey, factValue };
+  }
+
+  deleteCandidateFact(rawKey: string): boolean {
+    const normalized = rawKey.trim().toLowerCase().replace(/\s+/g, ' ');
+    const res = this.sqlite.db
+      .prepare('DELETE FROM candidate_memory WHERE LOWER(fact_key) = ?')
+      .run(normalized);
+    return Number(res.changes ?? 0) > 0;
+  }
+
   getCachedAnswer(normalizedQuestion: string): { answer_value: string; field_type: string } | null {
     const row = this.sqlite.db
       .prepare(
