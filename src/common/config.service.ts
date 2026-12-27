@@ -153,6 +153,7 @@ export class ConfigService {
           decisionRules: profile.decisionRules,
           experienceByTech: profile.experienceByTech,
           preferredWorkModes: profile.preferredWorkModes,
+          excludedLocations: profile.excludedLocations,
           englishLevel: profile.englishLevel,
           salaryExpectations: profile.salaryExpectations,
           workModeRules: profile.workModeRules,
