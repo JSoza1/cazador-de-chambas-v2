@@ -153,13 +153,13 @@ export class OrchestratorService {
             } else {
               this.logger.warn(
                 'Search',
-                `0 tarjetas detectadas en esta página (racha vacía ${adapter.displayName}: ${nextStreak}/3) | title="${pageTitle}" | url=${page.url()}`,
+                `0 tarjetas detectadas en esta página (racha vacía ${adapter.displayName}: ${nextStreak}/6) | title="${pageTitle}" | url=${page.url()}`,
               );
             }
-            if (nextStreak >= 3) {
+            if (nextStreak >= 6) {
               const alert =
                 softBlock ??
-                `3 páginas seguidas con 0 tarjetas en ${adapter.displayName} (title="${pageTitle}"): omitiendo este portal por el resto del ciclo y continuando con los demás.`;
+                `6 páginas seguidas con 0 tarjetas en ${adapter.displayName} (title="${pageTitle}"): omitiendo este portal por el resto del ciclo y continuando con los demás.`;
               this.logger.warn('Guard', alert);
               this.storage.logEvent('warn', alert, 'PORTAL_SELECTOR_EMPTY', runId);
               await this.telegram.notifyInterventionNeeded(adapter.displayName, alert);

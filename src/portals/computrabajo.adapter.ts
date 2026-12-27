@@ -29,7 +29,7 @@ const CT_SELECTORS = {
   submitFormButton:
     'button[type="submit"]:has-text("Postular"), button[type="submit"]:has-text("Enviar"), button:has-text("Finalizar"), button:has-text("Enviar postulación"), input[type="submit"]',
   appliedBadge:
-    ':is(span, div, p, button, a):has-text("Postulado"), :is(span, div, p):has-text("Ya te postulaste"), :is(span, div, p):has-text("Te has postulado")',
+    ':is(span, p, button, a):text-is("Postulado"), :is(span, p, button, a):text-is("¡Postulado!"), :is(span, p, button, a):text-is("Ya postulado"), :is(span, div, p):has-text("Ya te postulaste"), :is(span, div, p):has-text("Te has postulado"), :is(span, div, p):has-text("Postulación enviada")',
   questionModal:
     '[role="dialog"]:visible, .popup:visible, .modal:visible, form[action*="postular"], form[action*="apply"]',
 } as const;
@@ -235,17 +235,24 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
     mode: ApplyMode,
     runId: number | null,
   ): Promise<PortalApplyResult> {
-    const alreadyApplied = await page
-      .locator(CT_SELECTORS.appliedBadge)
-      .first()
-      .isVisible()
-      .catch(() => false);
-    if (alreadyApplied) {
-      return { status: 'already_applied', stepsCompleted: 0 };
-    }
+    const detailLocator = page.locator(CT_SELECTORS.detailContainer).first();
+    const applyBtn = detailLocator.locator(CT_SELECTORS.applyButton).first();
+    const hasApplyBtn =
+      (await applyBtn.isVisible().catch(() => false)) ||
+      (await page.locator(CT_SELECTORS.applyButton).first().isVisible().catch(() => false));
+    const effectiveApplyBtn = (await applyBtn.isVisible().catch(() => false))
+      ? applyBtn
+      : page.locator(CT_SELECTORS.applyButton).first();
 
-    const applyBtn = page.locator(CT_SELECTORS.applyButton).first();
-    if (!(await applyBtn.isVisible().catch(() => false))) {
+    if (!hasApplyBtn) {
+      const alreadyApplied = await detailLocator
+        .locator(CT_SELECTORS.appliedBadge)
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (alreadyApplied) {
+        return { status: 'already_applied', stepsCompleted: 0 };
+      }
       return {
         status: 'failed',
         stepsCompleted: 0,
@@ -267,9 +274,9 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
         }
       }
 
-      await applyBtn.scrollIntoViewIfNeeded().catch(() => {});
+      await effectiveApplyBtn.scrollIntoViewIfNeeded().catch(() => {});
       await this.browser.humanDelay(500, 1100);
-      await applyBtn.click();
+      await effectiveApplyBtn.click();
       await this.browser.humanDelay(1600, 2600);
 
       // Si Computrabajo abrió preguntas adicionales del empleador, completarlas con IA
@@ -348,14 +355,17 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
       await page.locator('h1').first().innerText({ timeout: 2000 }).catch(() => '')
     ).trim();
 
-    const alreadyApplied = await page
-      .locator(CT_SELECTORS.appliedBadge)
-      .first()
-      .isVisible()
-      .catch(() => false);
-    const canApply =
-      !alreadyApplied &&
+    const hasApplyButton =
+      (await detailLocator.locator(CT_SELECTORS.applyButton).first().isVisible().catch(() => false)) ||
       (await page.locator(CT_SELECTORS.applyButton).first().isVisible().catch(() => false));
+    const alreadyApplied =
+      !hasApplyButton &&
+      (await detailLocator
+        .locator(CT_SELECTORS.appliedBadge)
+        .first()
+        .isVisible()
+        .catch(() => false));
+    const canApply = !alreadyApplied && hasApplyButton;
 
     return {
       portal: 'computrabajo',

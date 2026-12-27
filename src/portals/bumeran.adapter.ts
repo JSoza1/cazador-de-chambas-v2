@@ -28,7 +28,7 @@ const BUMERAN_SELECTORS = {
   submitFormButton:
     'button[type="submit"]:has-text("Postular"), button:has-text("Enviar postulación"), button:has-text("Confirmar"), button:has-text("Enviar"), button[type="submit"]',
   appliedBadge:
-    ':is(span, div, p, button):has-text("Postulado"), :is(span, div, p):has-text("Ya te postulaste"), :is(span, div, p):has-text("Te postulaste")',
+    ':is(span, p, button):text-is("Postulado"), :is(span, p, button):text-is("¡Postulado!"), :is(span, p, button):text-is("Ya postulado"), :is(span, div, p):has-text("Ya te postulaste"), :is(span, div, p):has-text("Te postulaste"), :is(span, div, p):has-text("Postulación enviada")',
   questionModal: '[role="dialog"]:visible, [aria-modal="true"]:visible, form:visible',
 } as const;
 
@@ -225,17 +225,24 @@ export class BumeranAdapter implements JobPortalAdapter {
     mode: ApplyMode,
     runId: number | null,
   ): Promise<PortalApplyResult> {
-    const alreadyApplied = await page
-      .locator(BUMERAN_SELECTORS.appliedBadge)
-      .first()
-      .isVisible()
-      .catch(() => false);
-    if (alreadyApplied) {
-      return { status: 'already_applied', stepsCompleted: 0 };
-    }
+    const detailLocator = page.locator(BUMERAN_SELECTORS.detailContainer).first();
+    const applyBtn = detailLocator.locator(BUMERAN_SELECTORS.applyButton).first();
+    const hasApplyBtn =
+      (await applyBtn.isVisible().catch(() => false)) ||
+      (await page.locator(BUMERAN_SELECTORS.applyButton).first().isVisible().catch(() => false));
+    const effectiveApplyBtn = (await applyBtn.isVisible().catch(() => false))
+      ? applyBtn
+      : page.locator(BUMERAN_SELECTORS.applyButton).first();
 
-    const applyBtn = page.locator(BUMERAN_SELECTORS.applyButton).first();
-    if (!(await applyBtn.isVisible().catch(() => false))) {
+    if (!hasApplyBtn) {
+      const alreadyApplied = await detailLocator
+        .locator(BUMERAN_SELECTORS.appliedBadge)
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (alreadyApplied) {
+        return { status: 'already_applied', stepsCompleted: 0 };
+      }
       return {
         status: 'failed',
         stepsCompleted: 0,
@@ -248,9 +255,9 @@ export class BumeranAdapter implements JobPortalAdapter {
     let stepsCompleted = 0;
 
     try {
-      await applyBtn.scrollIntoViewIfNeeded().catch(() => {});
+      await effectiveApplyBtn.scrollIntoViewIfNeeded().catch(() => {});
       await this.browser.humanDelay(500, 1100);
-      await applyBtn.click();
+      await effectiveApplyBtn.click();
       await this.browser.humanDelay(1600, 2600);
 
       // Si Bumeran abrió modal de salario pretendido / preguntas del empleador, resolver con IA
@@ -338,14 +345,17 @@ export class BumeranAdapter implements JobPortalAdapter {
       await page.locator('h1').first().innerText({ timeout: 2000 }).catch(() => '')
     ).trim();
 
-    const alreadyApplied = await page
-      .locator(BUMERAN_SELECTORS.appliedBadge)
-      .first()
-      .isVisible()
-      .catch(() => false);
-    const canApply =
-      !alreadyApplied &&
+    const hasApplyButton =
+      (await detailLocator.locator(BUMERAN_SELECTORS.applyButton).first().isVisible().catch(() => false)) ||
       (await page.locator(BUMERAN_SELECTORS.applyButton).first().isVisible().catch(() => false));
+    const alreadyApplied =
+      !hasApplyButton &&
+      (await detailLocator
+        .locator(BUMERAN_SELECTORS.appliedBadge)
+        .first()
+        .isVisible()
+        .catch(() => false));
+    const canApply = !alreadyApplied && hasApplyButton;
 
     return {
       portal: 'bumeran',

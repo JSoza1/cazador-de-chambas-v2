@@ -9,13 +9,12 @@
 ## ✨ Qué hace el agente
 
 - **🌐 Arquitectura multi-portal extensible**: incluye adaptadores dedicados para **Computrabajo**, **Bumeran** e **Indeed** bajo una interfaz común (`JobPortalAdapter`), lo que permite incorporar nuevos portales en el futuro sin modificar el orquestador ni el motor de IA.
-- **🧠 Razonamiento semántico contra el perfil del candidato**: evalúa cada oferta contra el CV (`private/cv.md`) y las reglas estructuradas (`private/profile.json`: experiencia por tecnología, expectativas salariales multi-moneda `ARS`/`USD`/`EUR`, modalidad, zonas permitidas y *deal-breakers*), emitiendo puntaje (`0–100`) y justificación. Soporta jornadas **full-time, medio tiempo (part-time) y freelance/por horas** con escalado salarial proporcional automático.
+- **🧠 Razonamiento semántico contra el perfil del candidato**: evalúa cada oferta contra el CV (`private/cv.md`) y las reglas estructuradas (`private/profile.json`: experiencia por tecnología, expectativas salariales multi-moneda `ARS`/`USD`/`EUR`, reglas de modalidad/ubicación `workModeRules` y `decisionRules`), emitiendo puntaje (`0–100`) y justificación. Soporta jornadas **full-time, medio tiempo (part-time) y freelance/por horas** con escalado salarial proporcional automático.
 - **⚡ Pipeline en cascada (0 tokens desperdiciados)**:
-  1. **Memoria persistente en SQLite**: deduplica por clave compuesta `portal:id` y omite ofertas ya evaluadas con la misma política (`policyHash`), descartadas o ya postuladas.
-  2. **Filtro rápido de título**: aplica palabras positivas y negativas con límites Unicode exactos (soporta `.net`, `c#`, `c++`, `ux/ui` sin falsos positivos como `java` vs `javascript`).
-  3. **Filtro local de ubicación y modalidad**: descarta antes de abrir el detalle puestos presenciales o híbridos fuera de las zonas permitidas.
-  4. **Filtro rápido de idioma**: descarta descripciones en idiomas excluidos antes de consultar al LLM.
-  5. **Evaluación con IA**: solo se ejecuta sobre ofertas nuevas que superaron todos los filtros locales.
+  1. **Memoria persistente en SQLite**: deduplica por clave compuesta `portal:id` y omite ofertas ya evaluadas con la misma política (`policyHash`), descartadas por idioma, revisadas por humano o ya postuladas.
+  2. **Filtro rápido de idioma**: descarta descripciones en idiomas excluidos (`private/keywords.json`) antes de consultar al LLM.
+  3. **Evaluación con IA**: evalúa semánticamente título, descripción, stack, experiencia, modalidad y ubicación sobre las ofertas nuevas que superaron el filtro de idioma.
+- **📋 Resumen inteligente de ofertas no postuladas**: al finalizar cada búsqueda, envía por Telegram un listado con el motivo y el enlace de las ofertas nuevas que no se postularon, recordándolas en SQLite (`notified_not_applied`) para no repetir avisos en corridas posteriores.
 - **🤖 Acciones en formularios dinámicos de postulación**:
   - Soporta tanto postulación directa en un clic como formularios multi-paso (incluyendo **Indeed SmartApply** en pestaña secundaria con cierre automático al finalizar), preguntas del empleador (`text`, `number`, `tel`, `email`, `textarea`, `select`, `radio`, `checkbox`, `file`) y detección automática de ofertas con redirección a sitios externos de empresas (las notifica por Telegram sin intentar automatizarlas).
   - Combina razonamiento IA + caché de respuestas en SQLite (`answer_cache`) + validación estricta con **Zod 4**: devuelve cifras limpias en preguntas salariales/numéricas (ajustándose inteligentemente al rango publicado y a jornadas part-time), evita resubir el CV si ya está cargado en la cuenta, confirma la pantalla final antes de marcar como enviada y solicita intervención humana cuando falta un dato obligatorio.
@@ -25,7 +24,7 @@
   - `auto-submit`: postula automáticamente cuando la confianza es alta, respetando límites por búsqueda y por día.
   - **Gestión de memoria**: recicla Chromium al finalizar cada búsqueda para liberar la RAM acumulada por las SPA y cierra el navegador por completo entre ciclos.
 - **💬 Agente conversacional en Telegram (Tool Calling)**:
-  - Control remoto en lenguaje natural incluso durante una búsqueda: agregar/quitar/listar keywords (aplican al pasar de página), activar/desactivar portales completos (`computrabajo`, `bumeran`, `indeed`), consultar portales activos, resetear ofertas fallidas/pendientes de un portal, programar horarios fijos o intervalos, consultar estadísticas por portal, postular a una URL puntual, abrir login manual y frenar/disparar con `detener` o `iniciar`.
+  - Control remoto en lenguaje natural incluso durante una búsqueda: gestionar frases del filtro de idioma (aplican al pasar de página), administrar datos extra en memoria persistente (`set_memory` / `list_memory` / `delete_memory`), activar/desactivar portales completos (`computrabajo`, `bumeran`, `indeed`), consultar portales activos, resetear ofertas fallidas/pendientes de un portal, programar horarios fijos o intervalos, consultar estadísticas por portal, postular a una URL puntual, abrir login manual, consultar cómo actualizar archivos y frenar/disparar con `detener` o `iniciar`.
   - **Carga remota y segura de `private/`**: si se despliega en un VPS sin archivos privados, el agente queda en espera y permite enviar `cv.md`, `profile.json`, `searches.json`, `keywords.json` y el `.pdf` como adjuntos en el chat autorizado (validados con lista blanca, firma mágica PDF y Zod antes de guardarse).
 
 ---
@@ -83,9 +82,9 @@ La carpeta `private/` está excluida en `.gitignore` y `.dockerignore` para prot
 | Plantilla en `config/` | Archivo destino en `private/` | Propósito |
 | --- | --- | --- |
 | `config/cv.example.md` | `private/cv.md` | Tu CV en texto/markdown que lee la IA para evaluar aptitud y responder formularios. |
-| `config/profile.example.json` | `private/profile.json` | Perfil estructurado (contacto, años por tecnología, salarios multi-moneda, disponibilidad, zonas permitidas y reglas). |
+| `config/profile.example.json` | `private/profile.json` | Perfil estructurado (contacto, años por tecnología, salarios multi-moneda, disponibilidad, `workModeRules` y `decisionRules`). |
 | `config/searches.example.json` | `private/searches.json` | URLs de búsqueda configuradas por portal (`computrabajo` / `bumeran` / `indeed`) con tus filtros nativos. |
-| `config/keywords.example.json` | `private/keywords.json` | Listas editables de palabras positivas, negativas y filtro de idioma. |
+| `config/keywords.example.json` | `private/keywords.json` | Lista editable de frases para el filtro local de idioma (`language`). |
 | *(opcional)* | `private/<tu-cv>.pdf` | Tu CV en PDF para adjuntar en formularios que lo soliciten (referenciado en `cvPdfPath` dentro de `profile.json`). |
 
 ### 4. Validar entorno, guardar sesiones y arrancar
@@ -192,9 +191,11 @@ Cuando corre en modo `daemon` con Telegram habilitado, podés hablarle en lengua
   - *"Qué portales están activos?"* / *"Por qué sitios buscás trabajo?"*
   - *"No busques en indeed"* / *"Volvé a buscar en indeed"* (activa o desactiva todas las búsquedas de un portal persistiendo el cambio en `private/searches.json`).
   - *"Reseteá las postulaciones de indeed"* (vuelve a poner en estado pendiente las ofertas marcadas como aplicadas o fallidas de ese portal).
-- **Filtros en vivo** *(aplican al pasar de página en la misma búsqueda)*:
-  - *"Agregá nestjs a las buenas y sacá php de las malas"*
-  - *"Mostrame las palabras negativas"*
+- **Filtro de idioma en vivo** *(aplica al pasar de página en la misma búsqueda)*:
+  - *"Agregá 'we are hiring' al filtro de idioma"* / *"Sacá 'must have' del filtro de idioma"*
+  - *"Mostrame el filtro de idioma"*
+- **Memoria persistente del candidato**:
+  - *"Guardá en memoria que tengo licencia de conducir B1"* / *"¿Qué datos extra sabés de mí?"*
 - **Programación de horarios** *(dos modos excluyentes guardados en SQLite: al fijar horarios diarios se reemplaza el intervalo por defecto de `SEARCH_INTERVAL_MINUTES`, y viceversa; respetan la zona horaria `TZ` del servidor)*:
   - *"Programá la búsqueda para las 09:00, 14:00 y 19:00"*
   - *"Cambiá el intervalo a cada 4 horas"*
@@ -226,7 +227,7 @@ cazador-de-chambas-v2/
 │   ├── app.module.ts           # Módulo raíz de NestJS
 │   ├── common/                 # Configuración Zod, validación de archivos privados, errores sanitizados y logger
 │   ├── storage/                # Conexión node:sqlite (WAL) y repositorio multi-portal
-│   ├── filter/                 # Detección de portal/ID y filtrado local rápido (título, ubicación/modalidad, idioma)
+│   ├── filter/                 # Detección de portal/ID, normalización de URLs y filtro local de idioma
 │   ├── ai/                     # Cliente LLM OpenAI-compatible, evaluador de CV y razonador de formularios
 │   ├── browser/                # Gestión de Chromium persistente, limpieza de locks y pausas humanas
 │   ├── portals/                # Adaptadores de Computrabajo, Bumeran e Indeed, registro y rellenador dinámico
@@ -243,11 +244,11 @@ La suite se ejecuta con `npm test` (o `npm run check` junto con typecheck, lint 
 
 | Archivo | Tipo | Qué verifica |
 | --- | --- | --- |
-| `test/rules-filter.test.ts` | **Unitario** | Detección de portal, extracción de IDs de Computrabajo/Bumeran/Indeed, normalización de URLs, filtrado de títulos, ubicación/modalidad e idioma sin red ni DB. |
+| `test/rules-filter.test.ts` | **Unitario** | Detección de portal, extracción de IDs de Computrabajo/Bumeran/Indeed, normalización de URLs y filtro de idioma sin red ni DB. |
 | `test/private-files.test.ts` | **Unitario + Integración (FS temporal + Mocks HTTP)** | Lista blanca de `private/`, bloqueo de *path traversal*, firma mágica PDF, validación Zod, sanitizado de tokens de Telegram y carga segura solo desde el chat autorizado. |
 | `test/storage.test.ts` | **Integración (SQLite `:memory:`)** | Claves compuestas `portal:id` sin colisiones, protección de estados aplicados/revisados, caché de respuestas y conteo diario. |
-| `test/ai-reasoning.test.ts` | **Unitario + Integración (Mocks HTTP + SQLite `:memory:`)** | Limpieza de bloques `<think>`/markdown, umbral `minAiScore` y razonamiento de formularios con `needsHuman`. |
-| `test/telegram.test.ts` | **Integración (Mocks HTTP + FS temporal + SQLite `:memory:`)** | Seguridad por `chat_id`, Tool Calling del agente (`keywords`, horarios, `toggle_portal`, `list_portals`), comandos `iniciar` y `login`. |
+| `test/ai-reasoning.test.ts` | **Unitario + Integración (Mocks HTTP + SQLite `:memory:`)** | Limpieza de bloques `<think>`/markdown, umbral `minAiScore`, razonamiento de formularios con `needsHuman` y memoria persistente. |
+| `test/telegram.test.ts` | **Integración (Mocks HTTP + FS temporal + SQLite `:memory:`)** | Seguridad por `chat_id`, Tool Calling del agente (filtro de idioma, horarios, `toggle_portal`, `list_portals`), resumen de ofertas no postuladas sin duplicados, y comandos `iniciar` / `login`. |
 | `test/bootstrap.test.ts` | **Integración / Smoke (NestJS DI)** | Verifica que `AppModule` resuelve todo el grafo de inyección de dependencias y los tres adaptadores (`computrabajo`, `bumeran`, `indeed`) sin errores. |
 
 > **Nota sobre E2E:** no se ejecutan tests E2E automáticos contra portales en vivo dentro de `npm test` para evitar tráfico automatizado innecesario sobre las cuentas. La validación en vivo se realiza de forma controlada con `npm run cli -- run --mode=dry-run` y `fill-and-pause`.
@@ -265,7 +266,7 @@ El agente **no intenta burlar ni resolver CAPTCHAs automáticamente**; en su lug
 - **Guardrails preventivos**:
   - **Perfil real persistente de Chromium**: conserva cookies y red nativa del navegador sin alterar TLS ni inyectar cabeceras artificiales, limpiando locks huérfanos (`SingletonLock`) al reiniciar en Docker.
   - **Ritmo humano adaptativo y topes estrictos**: aplica pausas aleatorias entre interacciones (`MIN_ACTION_DELAY_MS` / `MAX_ACTION_DELAY_MS`), pausas conservadoras dedicadas para portales estrictos como Indeed (navegación en panel dividido sin recargas innecesarias y preservación de filtros de fecha al paginar) y límites configurables por búsqueda y por día (`MAX_APPLICATIONS_PER_RUN`, `MAX_APPLICATIONS_PER_DAY`).
-  - **Circuit breaker por portal**: ante 3 páginas vacías consecutivas o avisos de bloqueo suave, aísla únicamente al portal afectado y continúa con el resto del ciclo.
+  - **Circuit breaker por portal**: ante 6 páginas vacías consecutivas o avisos de bloqueo suave, aísla únicamente al portal afectado y continúa con el resto del ciclo.
 
 ---
 
