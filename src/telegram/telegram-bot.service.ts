@@ -17,6 +17,15 @@ export interface ManualRunRequest {
   mode?: ApplyMode;
 }
 
+export interface NotAppliedJobSummary {
+  jobKey?: string;
+  portal: PortalId;
+  title: string;
+  company?: string | null;
+  url: string;
+  reason: string;
+}
+
 /**
  * Servicio de notificaciones, carga segura de archivos private/ y conversación IA vía Telegram.
  */
@@ -242,17 +251,69 @@ export class TelegramBotService implements OnApplicationShutdown {
     _runId: number,
     stats: { cardsSeen: number; newJobs: number; aiFitCount: number; appliedCount: number },
     statusLabel = 'finalizada',
+    notApplied: NotAppliedJobSummary[] = [],
   ): Promise<void> {
     if (!this.isEnabled) return;
-    await this.client.sendMessage(
-      [
-        `📊 <b>Búsqueda ${escapeTelegramHtml(statusLabel)}</b>`,
-        `• Tarjetas vistas: ${stats.cardsSeen}`,
-        `• Nuevas: ${stats.newJobs}`,
-        `• Aptas IA: ${stats.aiFitCount}`,
-        `• Postulaciones enviadas: ${stats.appliedCount}`,
-      ].join('\n'),
-    );
+
+    const seenKeys = new Set<string>();
+    const pendingNotApplied: Array<NotAppliedJobSummary & { resolvedKey: string }> = [];
+    for (const item of notApplied) {
+      const resolvedKey = item.jobKey ?? `${item.portal}:${item.url}`;
+      if (seenKeys.has(resolvedKey) || this.storage.hasNotifiedNotApplied(resolvedKey)) {
+        continue;
+      }
+      seenKeys.add(resolvedKey);
+      pendingNotApplied.push({ ...item, resolvedKey });
+    }
+
+    const summaryLines = [
+      `📊 <b>Búsqueda ${escapeTelegramHtml(statusLabel)}</b>`,
+      `• Tarjetas vistas: ${stats.cardsSeen}`,
+      `• Nuevas: ${stats.newJobs}`,
+      `• Aptas IA: ${stats.aiFitCount}`,
+      `• Postulaciones enviadas: ${stats.appliedCount}`,
+    ];
+    if (pendingNotApplied.length > 0) {
+      summaryLines.push(`• No postuladas (nuevas): ${pendingNotApplied.length}`);
+    }
+    await this.client.sendMessage(summaryLines.join('\n'));
+
+    if (pendingNotApplied.length === 0) return;
+
+    const maxMessageChars = 3700;
+    const header = `📋 <b>Resumen de ofertas no postuladas (${pendingNotApplied.length})</b>`;
+    let currentChunk = header;
+    let allSent = true;
+
+    for (let index = 0; index < pendingNotApplied.length; index++) {
+      const item = pendingNotApplied[index];
+      if (!item) continue;
+      const companyPart = item.company ? ` @ ${escapeTelegramHtml(item.company)}` : '';
+      const block = [
+        `${index + 1}. <b>[${escapeTelegramHtml(item.portal)}] ${escapeTelegramHtml(item.title)}</b>${companyPart}`,
+        `   • Motivo: ${escapeTelegramHtml(item.reason)}`,
+        `   • 🔗 <a href="${escapeTelegramHtml(item.url)}">Ver oferta</a>`,
+      ].join('\n');
+
+      if (currentChunk.length + block.length + 2 > maxMessageChars) {
+        const ok = await this.client.sendMessage(currentChunk);
+        if (!ok) allSent = false;
+        currentChunk = block;
+      } else {
+        currentChunk = `${currentChunk}\n\n${block}`;
+      }
+    }
+
+    if (currentChunk.length > 0) {
+      const ok = await this.client.sendMessage(currentChunk);
+      if (!ok) allSent = false;
+    }
+
+    if (allSent) {
+      this.storage.markNotifiedNotApplied(
+        pendingNotApplied.map((item) => ({ jobKey: item.resolvedKey, reason: item.reason })),
+      );
+    }
   }
 
   // --- Polling y despacho ---

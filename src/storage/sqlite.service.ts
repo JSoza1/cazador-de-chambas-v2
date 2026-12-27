@@ -127,6 +127,12 @@ export class SqliteService implements OnApplicationShutdown {
         source TEXT NOT NULL DEFAULT 'telegram',
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS notified_not_applied (
+        job_key TEXT PRIMARY KEY,
+        reason TEXT NOT NULL,
+        notified_at TEXT NOT NULL
+      );
     `);
   }
 

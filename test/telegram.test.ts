@@ -55,7 +55,7 @@ describe('TelegramBotService + TelegramAgentService (Tool Calling)', () => {
   );
   writeFileSync(
     join(privateDir, 'keywords.json'),
-    JSON.stringify({ positive: ['react'], negative: ['cobol', 'php'], language: ['must have'] }),
+    JSON.stringify({ language: ['must have', 'nossa equipe'] }),
     'utf-8',
   );
   writeFileSync(
@@ -110,8 +110,8 @@ describe('TelegramBotService + TelegramAgentService (Tool Calling)', () => {
               message: {
                 content: JSON.stringify({
                   toolCalls: [
-                    { tool: 'add_keyword', args: { bucket: 'positive', term: 'nestjs' } },
-                    { tool: 'remove_keyword', args: { bucket: 'negative', term: 'php' } },
+                    { tool: 'add_keyword', args: { bucket: 'language', term: 'stiamo cercando' } },
+                    { tool: 'remove_keyword', args: { bucket: 'language', term: 'nossa equipe' } },
                     { tool: 'set_schedule', args: { mode: 'daily_times', dailyTimes: ['09:00', '18:00'] } },
                     { tool: 'toggle_portal', args: { portal: 'indeed', enabled: false } },
                     { tool: 'list_portals', args: {} },
@@ -152,8 +152,8 @@ describe('TelegramBotService + TelegramAgentService (Tool Calling)', () => {
 
     const processed = await bot.pollOnce();
     assert.equal(processed, 3);
-    assert.ok(config.loadKeywords().positive.includes('nestjs'));
-    assert.ok(!config.loadKeywords().negative.includes('php'));
+    assert.ok(config.loadKeywords().language.includes('stiamo cercando'));
+    assert.ok(!config.loadKeywords().language.includes('nossa equipe'));
     assert.deepEqual(schedule.getSchedule().dailyTimes, ['09:00', '18:00']);
     assert.equal(
       config.loadSearches().find((s) => s.portal === 'indeed')?.enabled,
@@ -165,5 +165,67 @@ describe('TelegramBotService + TelegramAgentService (Tool Calling)', () => {
     );
     assert.ok(bot.consumeRunRequest() !== null);
     assert.deepEqual(bot.consumeLoginRequest(), { portal: 'indeed' });
+  });
+
+  it('envía resumen de ofertas no postuladas con motivo y enlace al finalizar la búsqueda', async () => {
+    const sentTexts: string[] = [];
+    const mockTgFetch: FetchLike = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { text?: string };
+      if (body.text) sentTexts.push(body.text);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+    }) as FetchLike;
+
+    const bot = new TelegramBotService(
+      config,
+      new TelegramClient(config, logger, mockTgFetch),
+      storage,
+      new TelegramAgentService(new LlmClient(config, mockTgFetch), config, storage, schedule, logger),
+      logger,
+    );
+
+    const sampleNotApplied = [
+      {
+        jobKey: 'bumeran:1234567',
+        portal: 'bumeran' as const,
+        title: 'Desarrollador Senior COBOL',
+        company: 'Banco Demo',
+        url: 'https://www.bumeran.com.ar/empleos/cobol-1234567.html',
+        reason: 'IA 25/100 — Stack mayoritariamente ajeno al CV',
+      },
+      {
+        jobKey: 'computrabajo:A1B2C3D4E5F60718',
+        portal: 'computrabajo' as const,
+        title: 'Backend Engineer',
+        company: null,
+        url: 'https://ar.computrabajo.com/ofertas-de-trabajo/backend-A1B2C3D4E5F60718',
+        reason: 'Idioma excluido ("we are looking for")',
+      },
+    ];
+
+    await bot.notifyRunFinished(
+      1,
+      { cardsSeen: 10, newJobs: 3, aiFitCount: 1, appliedCount: 1 },
+      'finalizada',
+      sampleNotApplied,
+    );
+
+    assert.equal(sentTexts.length, 2);
+    assert.ok(sentTexts[0]?.includes('No postuladas (nuevas): 2'));
+    assert.ok(sentTexts[1]?.includes('Resumen de ofertas no postuladas (2)'));
+    assert.ok(sentTexts[1]?.includes('Desarrollador Senior COBOL'));
+    assert.ok(sentTexts[1]?.includes('IA 25/100 — Stack mayoritariamente ajeno al CV'));
+    assert.ok(sentTexts[1]?.includes('https://www.bumeran.com.ar/empleos/cobol-1234567.html'));
+    assert.ok(sentTexts[1]?.includes('https://ar.computrabajo.com/ofertas-de-trabajo/backend-A1B2C3D4E5F60718'));
+
+    // Segunda llamada con las mismas ofertas: NO debe volver a informarlas
+    sentTexts.length = 0;
+    await bot.notifyRunFinished(
+      2,
+      { cardsSeen: 5, newJobs: 0, aiFitCount: 0, appliedCount: 0 },
+      'finalizada',
+      sampleNotApplied,
+    );
+    assert.equal(sentTexts.length, 1);
+    assert.ok(!sentTexts[0]?.includes('No postuladas'));
   });
 });

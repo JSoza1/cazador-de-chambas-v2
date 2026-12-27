@@ -34,7 +34,6 @@ const MOCK_CANDIDATE: CandidateBundle = {
     workAuthorization: 'Argentina',
     willingToRelocate: false,
     preferredWorkModes: ['remote', 'hybrid'],
-    allowedHybridLocations: ['buenos aires', 'caba'],
     decisionRules: { mustMatch: [], dealBreakers: [], minAiScore: 70 },
     extraFaq: {},
   },

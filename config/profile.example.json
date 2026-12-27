@@ -40,7 +40,6 @@
   "workAuthorization": "Autorizado legalmente para trabajar en Argentina sin patrocinio de visa",
   "willingToRelocate": false,
   "preferredWorkModes": ["remote", "hybrid"],
-  "allowedHybridLocations": ["buenos aires", "caba", "argentina"],
   "workModeRules": "Híbrido o remoto en tu ciudad; exclusivamente remoto fuera de ella.",
   "decisionRules": {
     "mustMatch": [

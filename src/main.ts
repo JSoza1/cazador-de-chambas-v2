@@ -116,7 +116,7 @@ function runStartupChecklist(params: {
   const keywords = config.loadKeywords();
   logger.success(
     'Checklist',
-    `🏷️  Keywords: +${keywords.positive.length} positivas | -${keywords.negative.length} negativas | ${keywords.language.length} idioma`,
+    `🏷️  Filtro idioma: ${keywords.language.length} frases`,
   );
 
   const schedulePart = scheduleDescription ? ` | ${scheduleDescription}` : '';

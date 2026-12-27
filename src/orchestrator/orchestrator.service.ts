@@ -12,7 +12,7 @@ import { RulesFilterService } from '../filter/rules-filter.service.js';
 import { PortalRegistryService } from '../portals/portal-registry.service.js';
 import type { JobPortalAdapter } from '../portals/portal.types.js';
 import { buildJobKey, RunStats, StorageRepository } from '../storage/storage.repository.js';
-import { TelegramBotService } from '../telegram/telegram-bot.service.js';
+import { type NotAppliedJobSummary, TelegramBotService } from '../telegram/telegram-bot.service.js';
 
 export interface RunSummary extends RunStats {
   runId: number;
@@ -52,6 +52,7 @@ export class OrchestratorService {
 
     const runId = this.storage.startRun(mode);
     const stats: RunStats = { cardsSeen: 0, newJobs: 0, aiFitCount: 0, appliedCount: 0 };
+    const notApplied: NotAppliedJobSummary[] = [];
     const appliedTodayStart = this.storage.countApplicationsToday();
     const sessionSeenSignatures = new Set<string>();
 
@@ -119,8 +120,6 @@ export class OrchestratorService {
 
           // Recargar keywords en cada página para reflejar cambios en vivo desde Telegram
           const keywords = this.config.loadKeywords();
-          const positives = keywords.positive;
-          const negatives = keywords.negative;
           const languageFilters = keywords.language;
 
           const canContinuePage = await this.guardPortalAccessForCycle(
@@ -197,51 +196,8 @@ export class OrchestratorService {
               continue;
             }
 
-            // 1. Filtro rápido de título (0 tokens)
-            const titleEval = this.rules.evaluateTitle(card.title, positives, negatives);
-            if (!titleEval.accepted) {
-              const upserted = this.storage.upsertJob({
-                portal: card.portal,
-                portalJobId: card.portalJobId,
-                url: card.url,
-                title: card.title,
-                company: card.company,
-                location: card.location,
-                searchId: search.id,
-                status: 'rejected_title',
-                matchedKeyword: titleEval.matchedKeyword,
-              });
-              if (upserted.isNew) stats.newJobs += 1;
-              continue;
-            }
-
-            // 2. Filtro local de ubicación y modalidad (0 tokens)
-            const locationEval = this.rules.evaluateLocationAndMode(
-              card.title,
-              card.location,
-              candidate.profile,
-            );
-            if (!locationEval.accepted) {
-              this.logger.info(
-                'Filter',
-                `📍 Descartada localmente (${locationEval.reason}): ${card.title}`,
-              );
-              const upserted = this.storage.upsertJob({
-                portal: card.portal,
-                portalJobId: card.portalJobId,
-                url: card.url,
-                title: card.title,
-                company: card.company,
-                location: card.location,
-                searchId: search.id,
-                status: 'rejected_location',
-                matchedKeyword: titleEval.matchedKeyword,
-              });
-              if (upserted.isNew) stats.newJobs += 1;
-              continue;
-            }
-
-            // 3. Abrir detalle y leer descripción
+            // Ubicación y modalidad se evalúan semánticamente con la IA (para interpretar presencial/híbrido en Buenos Aires o CABA vs otras zonas).
+            // 1. Abrir detalle y leer descripción
             const detail = await adapter.openJobDetail(page, card);
             if (detail.alreadyApplied) {
               this.logger.info('Skip', `✅ Ya estabas postulado: "${detail.title}"`);
@@ -287,6 +243,14 @@ export class OrchestratorService {
                 matchedKeyword: langEval.matchedTerm,
               });
               if (upserted.isNew) stats.newJobs += 1;
+              notApplied.push({
+                jobKey: upserted.jobKey,
+                portal: detail.portal,
+                title: detail.title,
+                company: detail.company,
+                url: detail.url,
+                reason: `Idioma excluido ("${langEval.matchedTerm ?? 'otro idioma'}")`,
+              });
               continue;
             }
 
@@ -300,7 +264,7 @@ export class OrchestratorService {
               description: detail.description,
               searchId: search.id,
               status: 'new',
-              matchedKeyword: titleEval.matchedKeyword,
+              matchedKeyword: null,
             });
             if (upserted.isNew) stats.newJobs += 1;
 
@@ -308,6 +272,7 @@ export class OrchestratorService {
             let isFit = false;
             let score = 0;
             let summary = '';
+            let dealBreakerTriggered: string | null = null;
 
             if (existing?.ai_policy_hash === candidate.policyHash && existing.ai_fit !== null) {
               isFit = existing.ai_fit === 1;
@@ -345,12 +310,21 @@ export class OrchestratorService {
                   appError.code,
                 );
                 this.storage.logEvent('error', appError.message, appError.code, runId);
+                notApplied.push({
+                  jobKey: upserted.jobKey,
+                  portal: detail.portal,
+                  title: detail.title,
+                  company: detail.company,
+                  url: detail.url,
+                  reason: `Error al evaluar con IA: ${appError.message}`,
+                });
                 continue;
               }
 
               isFit = evalResult.fit;
               score = evalResult.score;
               summary = evalResult.summary;
+              dealBreakerTriggered = evalResult.dealBreakerTriggered ?? null;
 
               const nextStatus = !isFit
                 ? 'rejected_ai'
@@ -381,11 +355,36 @@ export class OrchestratorService {
               }
             }
 
-            if (!isFit) continue;
+            if (!isFit) {
+              const reasonParts = [`IA ${score}/100`];
+              if (dealBreakerTriggered) {
+                reasonParts.push(`Deal-breaker: ${dealBreakerTriggered}`);
+              }
+              if (summary) {
+                reasonParts.push(summary);
+              }
+              notApplied.push({
+                jobKey: upserted.jobKey,
+                portal: detail.portal,
+                title: detail.title,
+                company: detail.company,
+                url: detail.url,
+                reason: reasonParts.join(' — '),
+              });
+              continue;
+            }
             stats.aiFitCount += 1;
 
             if (!detail.canApply) {
               this.logger.info('Apply', `🔗 Oferta apta sin botón directo: ${detail.url}`);
+              notApplied.push({
+                jobKey: upserted.jobKey,
+                portal: detail.portal,
+                title: detail.title,
+                company: detail.company,
+                url: detail.url,
+                reason: `Apta (${score}/100), pero redirige a sitio externo`,
+              });
               await this.telegram.notifyJobMatch({
                 portal: detail.portal,
                 title: detail.title,
@@ -401,6 +400,14 @@ export class OrchestratorService {
 
             if (mode === 'dry-run') {
               this.logger.success('DryRun', `📝 Apta (${score}/100): ${detail.url}`);
+              notApplied.push({
+                jobKey: upserted.jobKey,
+                portal: detail.portal,
+                title: detail.title,
+                company: detail.company,
+                url: detail.url,
+                reason: `Apta (${score}/100), no enviada por modo dry-run`,
+              });
               await this.telegram.notifyJobMatch({
                 portal: detail.portal,
                 title: detail.title,
@@ -421,6 +428,14 @@ export class OrchestratorService {
                 'Apply',
                 `Límite por búsqueda alcanzado (${this.config.env.MAX_APPLICATIONS_PER_RUN}).`,
               );
+              notApplied.push({
+                jobKey: upserted.jobKey,
+                portal: detail.portal,
+                title: detail.title,
+                company: detail.company,
+                url: detail.url,
+                reason: `Apta (${score}/100), límite por búsqueda alcanzado (${this.config.env.MAX_APPLICATIONS_PER_RUN})`,
+              });
               softLimitReached = true;
               break;
             }
@@ -429,6 +444,14 @@ export class OrchestratorService {
                 'Apply',
                 `Límite diario alcanzado (${this.config.env.MAX_APPLICATIONS_PER_DAY}).`,
               );
+              notApplied.push({
+                jobKey: upserted.jobKey,
+                portal: detail.portal,
+                title: detail.title,
+                company: detail.company,
+                url: detail.url,
+                reason: `Apta (${score}/100), límite diario alcanzado (${this.config.env.MAX_APPLICATIONS_PER_DAY})`,
+              });
               softLimitReached = true;
               break;
             }
@@ -460,6 +483,14 @@ export class OrchestratorService {
                 stepsCompleted: applyResult.stepsCompleted,
               });
             } else if (applyResult.errorCode === 'PORTAL_CHALLENGE') {
+              notApplied.push({
+                jobKey: upserted.jobKey,
+                portal: detail.portal,
+                title: detail.title,
+                company: detail.company,
+                url: detail.url,
+                reason: `CAPTCHA/desafío detectado en ${adapter.displayName} durante la postulación`,
+              });
               const challengeMsg = `[${adapter.displayName}] Desafío/CAPTCHA detectado durante la postulación de "${detail.title}". Cierro el navegador y omito ${adapter.displayName} en este ciclo.`;
               this.logger.warn('Guard', challengeMsg);
               this.storage.logEvent('warn', challengeMsg, 'PORTAL_CHALLENGE', runId);
@@ -470,6 +501,15 @@ export class OrchestratorService {
                 page = await this.browser.open();
               }
               break;
+            } else {
+              notApplied.push({
+                jobKey: upserted.jobKey,
+                portal: detail.portal,
+                title: detail.title,
+                company: detail.company,
+                url: detail.url,
+                reason: `Postulación no enviada (${applyResult.status})${applyResult.errorMessage ? `: ${applyResult.errorMessage}` : ''}`,
+              });
             }
           }
 
@@ -497,16 +537,16 @@ export class OrchestratorService {
           'Run',
           `🛑 Búsqueda detenida por pedido en Telegram | tarjetas=${stats.cardsSeen} | nuevas=${stats.newJobs} | aptas IA=${stats.aiFitCount} | postuladas=${stats.appliedCount}`,
         );
-        await this.telegram.notifyRunFinished(runId, stats, 'detenida manualmente');
+        await this.telegram.notifyRunFinished(runId, stats, 'detenida manualmente', notApplied);
         return { runId, mode, ...stats };
       }
 
       this.storage.finishRun(runId, 'completed', stats);
       this.logger.success(
         'Run',
-        `🏁 Búsqueda finalizada | tarjetas=${stats.cardsSeen} | nuevas=${stats.newJobs} | aptas IA=${stats.aiFitCount} | postuladas=${stats.appliedCount}`,
+        `🏁 Búsqueda finalizada | tarjetas=${stats.cardsSeen} | nuevas=${stats.newJobs} | aptas IA=${stats.aiFitCount} | postuladas=${stats.appliedCount} | no postuladas=${notApplied.length}`,
       );
-      await this.telegram.notifyRunFinished(runId, stats);
+      await this.telegram.notifyRunFinished(runId, stats, 'finalizada', notApplied);
       return { runId, mode, ...stats };
     } catch (error) {
       if (this.telegram.isStopRequested()) {
@@ -515,7 +555,7 @@ export class OrchestratorService {
           'Run',
           `🛑 Búsqueda detenida inmediatamente por pedido en Telegram | tarjetas=${stats.cardsSeen} | nuevas=${stats.newJobs} | aptas IA=${stats.aiFitCount} | postuladas=${stats.appliedCount}`,
         );
-        await this.telegram.notifyRunFinished(runId, stats, 'detenida manualmente');
+        await this.telegram.notifyRunFinished(runId, stats, 'detenida manualmente', notApplied);
         return { runId, mode, ...stats };
       }
 
@@ -697,11 +737,7 @@ export class OrchestratorService {
     policyHash: string,
   ): boolean {
     if (existing.status === 'applied' || existing.reviewed_by === 'human') return true;
-    if (
-      existing.status === 'rejected_title' ||
-      existing.status === 'rejected_location' ||
-      existing.status === 'rejected_language'
-    ) {
+    if (existing.status === 'rejected_language') {
       return true;
     }
     return (

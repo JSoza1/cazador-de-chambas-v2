@@ -56,8 +56,6 @@ const VALID_SEARCHES_JSON = JSON.stringify({
 });
 
 const VALID_KEYWORDS_JSON = JSON.stringify({
-  positive: ['typescript', 'nodejs'],
-  negative: ['cobol'],
   language: ['must have'],
 });
 

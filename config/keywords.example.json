@@ -1,29 +1,4 @@
 {
-  "positive": [
-    "desarrollador",
-    "full stack",
-    "fullstack",
-    "frontend",
-    "backend",
-    "ai engineer",
-    "react",
-    "typescript",
-    "node",
-    "nestjs",
-    "python",
-    "wordpress"
-  ],
-  "negative": [
-    "lead",
-    "arquitecto",
-    ".net",
-    "cobol",
-    "sap",
-    "c#",
-    "c++",
-    "ios",
-    "android"
-  ],
   "language": [
     "we are looking for",
     "responsibilities",

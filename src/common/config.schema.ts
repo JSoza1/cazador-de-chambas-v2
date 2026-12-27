@@ -78,7 +78,6 @@ export const CandidateProfileSchema = z.object({
   workAuthorization: z.string().min(2),
   willingToRelocate: z.boolean().default(false),
   preferredWorkModes: z.array(z.enum(['remote', 'hybrid', 'onsite'])).min(1),
-  allowedHybridLocations: z.array(z.string().min(2)).default([]),
   workModeRules: z.string().optional(),
   decisionRules: z.object({
     mustMatch: z.array(z.string()).default([]),
@@ -113,8 +112,6 @@ export const SearchesFileSchema = z.object({
  * Listas editables de filtros locales en private/keywords.json.
  */
 export const KeywordsFileSchema = z.object({
-  positive: z.array(z.string().min(1)).default([]),
-  negative: z.array(z.string().min(1)).default([]),
   language: z.array(z.string().min(1)).default([]),
 });
 
