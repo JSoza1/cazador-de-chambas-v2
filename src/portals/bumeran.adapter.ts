@@ -24,9 +24,9 @@ const BUMERAN_SELECTORS = {
   detailContainer:
     '[data-testid="job-description"], #ficha-detalle, main article, main',
   applyButton:
-    'button:has-text("Postularme"), a:has-text("Postularme"), button[data-testid*="apply"], button:has-text("Postular")',
+    'button:has-text("Postularme"), a:has-text("Postularme"), button:has-text("Postulación rápida"), a:has-text("Postulación rápida"), button:has-text("Postularse"), a:has-text("Postularse"), button[data-testid*="apply"], button:has-text("Postular")',
   submitFormButton:
-    'button[type="submit"]:has-text("Postular"), button:has-text("Enviar postulación"), button:has-text("Confirmar"), button:has-text("Enviar"), button[type="submit"]',
+    'button[type="submit"]:has-text("Postular"), button:has-text("Postulación rápida"), button:has-text("Enviar postulación"), button:has-text("Confirmar"), button:has-text("Enviar"), button[type="submit"]',
   appliedBadge:
     ':is(span, p, button):text-is("Postulado"), :is(span, p, button):text-is("¡Postulado!"), :is(span, p, button):text-is("Ya postulado"), :is(span, div, p):has-text("Ya te postulaste"), :is(span, div, p):has-text("Te postulaste"), :is(span, div, p):has-text("Postulación enviada")',
   questionModal: '[role="dialog"]:visible, [aria-modal="true"]:visible, form:visible',
