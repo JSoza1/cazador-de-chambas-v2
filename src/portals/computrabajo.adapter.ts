@@ -379,8 +379,9 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
 
   /**
    * Resuelve paso a paso el panel inline "Preguntas de selección" de Computrabajo.
-   * Soporta múltiples preguntas encadenadas (texto libre u opciones/radios), scroll automático
-   * hacia abajo, espera activa de hasta 12s entre preguntas y clic final en "Enviar mi CV".
+   * Maneja la animación typewriter (espera a que el texto deje de cambiar y aparezcan las opciones),
+   * scroll automático del contenedor interno, preguntas de opciones/radio y texto libre,
+   * y el clic final en "Enviar mi CV" esperando "¡Te postulaste correctamente!".
    */
   private async handleInlineSelectionQuestions(
     page: Page,
@@ -388,11 +389,11 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
     job: JobContext,
     candidate: CandidateBundle,
     applicationId: number,
-    mode: ApplyMode,
+    _mode: ApplyMode,
   ): Promise<{ stepsCompleted: number; hadQuestions: boolean; earlyStop?: PortalApplyResult }> {
     let stepsCompleted = 0;
     let hadQuestions = false;
-    let lastQuestionText = '';
+    let lastAnsweredQuestion = '';
     const maxInlineSteps = 15;
 
     const scrollPanelToBottom = async (): Promise<void> => {
@@ -428,12 +429,17 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
           )
             .filter((el) => {
               const style = window.getComputedStyle(el);
-              return (
-                style.display !== 'none' &&
-                style.visibility !== 'hidden' &&
-                el.offsetParent !== null &&
-                !el.closest('button')
-              );
+              if (
+                style.display === 'none' ||
+                style.visibility === 'hidden' ||
+                el.offsetParent === null
+              ) {
+                return false;
+              }
+              // Excluir textos dentro de botones, radios o tarjetas de opciones
+              if (el.closest('button, [role="radio"]')) return false;
+              if (el.querySelector('input[type="radio"]')) return false;
+              return true;
             })
             .map((el) => el.innerText.replace(/\s+/g, ' ').trim())
             .filter((txt) => {
@@ -442,7 +448,7 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
               return !ignored.some((ign) => lower.includes(ign));
             });
 
-          // Tomar siempre la ÚLTIMA pregunta visible (las anteriores quedan arriba en el historial del chat)
+          // Tomar siempre la ÚLTIMA pregunta visible (las anteriores quedan arriba en el historial)
           const withQuestionMark = candidates.filter((txt) => txt.includes('?') || txt.includes('¿'));
           if (withQuestionMark.length > 0) {
             return withQuestionMark[withQuestionMark.length - 1] ?? '';
@@ -451,28 +457,117 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
         })
         .catch(() => '');
 
-    const waitForNextState = async (previousQuestion: string, timeoutMs = 12000): Promise<void> => {
+    const collectVisibleRadioOptions = async (): Promise<Array<{ id: string; text: string }>> =>
+      detailLocator
+        .evaluate((root) => {
+          root.querySelectorAll('[data-cazador-ct-opt]').forEach((node) => {
+            node.removeAttribute('data-cazador-ct-opt');
+          });
+
+          const isVisible = (el: HTMLElement): boolean => {
+            const style = window.getComputedStyle(el);
+            return (
+              style.display !== 'none' &&
+              style.visibility !== 'hidden' &&
+              el.offsetParent !== null
+            );
+          };
+
+          const rawTargets: HTMLElement[] = [];
+          const seen = new Set<HTMLElement>();
+
+          const radioInputs = Array.from(root.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+          for (const input of radioInputs) {
+            if (input.disabled) continue;
+            const label =
+              input.closest<HTMLElement>('label') ??
+              (input.id
+                ? root.querySelector<HTMLElement>(`label[for="${input.id.replace(/"/g, '\\"')}"]`)
+                : null) ??
+              input.parentElement;
+            if (label && isVisible(label) && !seen.has(label)) {
+              seen.add(label);
+              rawTargets.push(label);
+            }
+          }
+
+          if (rawTargets.length === 0) {
+            const roleRadios = Array.from(root.querySelectorAll<HTMLElement>('[role="radio"]'));
+            for (const el of roleRadios) {
+              if (isVisible(el) && !seen.has(el)) {
+                seen.add(el);
+                rawTargets.push(el);
+              }
+            }
+          }
+
+          const options: Array<{ id: string; text: string }> = [];
+          for (let i = 0; i < rawTargets.length; i++) {
+            const el = rawTargets[i];
+            if (!el) continue;
+            const text = el.innerText.replace(/\s+/g, ' ').trim();
+            if (!text || text.length > 180) continue;
+            const id = `ct_opt_${i}`;
+            el.setAttribute('data-cazador-ct-opt', id);
+            options.push({ id, text });
+          }
+          return options;
+        })
+        .catch(() => []);
+
+    /**
+     * Espera hasta `timeoutMs` a que ocurra una de estas condiciones estables:
+     * - Confirmación final ("¡Te postulaste correctamente!")
+     * - Botón final "Enviar mi CV"
+     * - Nueva pregunta con texto estable (fin de animación typewriter) + controles listos (radios o input habilitado)
+     */
+    const waitForStableState = async (
+      previousQuestion: string,
+      timeoutMs = 15000,
+    ): Promise<'confirmed' | 'send_cv' | 'question_ready' | 'timeout'> => {
       const deadline = Date.now() + timeoutMs;
+      let lastSeenText = '';
+      let stableTicks = 0;
+
       while (Date.now() < deadline) {
         await scrollPanelToBottom();
+
         const isConfirmed =
           (await detailLocator.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false)) ||
           (await page.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false));
-        if (isConfirmed) return;
+        if (isConfirmed) return 'confirmed';
 
         const hasSendCv =
           (await detailLocator.locator(CT_SELECTORS.sendCvButton).first().isVisible().catch(() => false)) ||
           (await page.locator(CT_SELECTORS.sendCvButton).first().isVisible().catch(() => false));
-        if (hasSendCv) return;
+        if (hasSendCv) return 'send_cv';
 
-        const currentQuestion = await readLatestQuestion();
-        if (currentQuestion && currentQuestion !== previousQuestion) {
-          // Dar un breve respiro para que terminen de renderizarse las opciones o la sugerencia de IA
-          await this.browser.humanDelay(700, 1100);
-          return;
+        const currentText = await readLatestQuestion();
+        if (currentText && currentText !== previousQuestion) {
+          if (currentText === lastSeenText) {
+            stableTicks += 1;
+          } else {
+            lastSeenText = currentText;
+            stableTicks = 0;
+          }
+
+          // Exigir 2 ticks consecutivos (~1s) sin cambios para asegurar que terminó el efecto typewriter
+          if (stableTicks >= 2) {
+            const radios = await collectVisibleRadioOptions();
+            const inputLoc = page.locator(CT_SELECTORS.inlineQuestionInput).first();
+            const inputReady =
+              (await inputLoc.isVisible().catch(() => false)) &&
+              (await inputLoc.isEnabled().catch(() => false));
+            if (radios.length > 0 || inputReady) {
+              return 'question_ready';
+            }
+          }
         }
-        await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
+
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 450));
       }
+
+      return 'timeout';
     };
 
     for (let step = 1; step <= maxInlineSteps; step++) {
@@ -496,15 +591,13 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
       }
       hadQuestions = true;
 
-      const alreadyConfirmed =
-        (await detailLocator.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false)) ||
-        (await page.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false));
-      if (alreadyConfirmed) {
+      // Esperar a que termine la animación typewriter o aparezca "Enviar mi CV" / confirmación
+      const state = await waitForStableState(lastAnsweredQuestion, 15000);
+      if (state === 'confirmed') {
         break;
       }
 
-      // Si ya apareció el botón final "Enviar mi CV", hacer clic y esperar hasta 10s la confirmación
-      if (hasSendCv) {
+      if (state === 'send_cv') {
         const targetBtn = (await sendCvBtn.isVisible().catch(() => false))
           ? sendCvBtn
           : sendCvBtnFallback;
@@ -512,92 +605,114 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
         await this.browser.humanDelay(400, 900);
         await targetBtn.click().catch(() => {});
         stepsCompleted += 1;
-        await waitForNextState(lastQuestionText, 10000);
+        await waitForStableState(lastAnsweredQuestion, 12000);
         break;
       }
 
-      const extractedQuestion = await readLatestQuestion();
-      if (extractedQuestion && extractedQuestion === lastQuestionText && step > 1) {
-        // Todavía cargando la pregunta siguiente: esperar hasta 12s a que cambie o aparezca "Enviar mi CV"
-        await waitForNextState(lastQuestionText, 12000);
-        const refreshedQuestion = await readLatestQuestion();
-        const refreshedSendCv =
-          (await sendCvBtn.isVisible().catch(() => false)) ||
-          (await sendCvBtnFallback.isVisible().catch(() => false));
-        if (refreshedSendCv) {
-          continue;
+      if (state === 'timeout') {
+        this.logger.warn(
+          'Computrabajo',
+          `Timeout esperando siguiente pregunta inline (paso ${step}) en "${job.title}".`,
+        );
+        break;
+      }
+
+      await scrollPanelToBottom();
+      const activeQuestion = await readLatestQuestion();
+      if (!activeQuestion) {
+        break;
+      }
+
+      const radioOptions = await collectVisibleRadioOptions();
+
+      if (radioOptions.length > 0) {
+        // Pregunta de opciones/radio (al hacer clic en la opción avanza automáticamente a la siguiente pregunta)
+        const resolved = await this.formFiller.resolveSingleInlineQuestion({
+          page,
+          field: {
+            fieldKey: `ct_inline_radio_${step}`,
+            label: activeQuestion,
+            type: 'radio',
+            required: true,
+            options: radioOptions.map((opt) => opt.text),
+          },
+          stepIndex: step,
+          job,
+          candidate,
+          applicationId,
+        });
+        if (resolved.earlyStop) {
+          return { stepsCompleted, hadQuestions, earlyStop: resolved.earlyStop };
         }
-        if (!refreshedQuestion || refreshedQuestion === lastQuestionText) {
+        if (!resolved.value) {
           break;
         }
+
+        const chosenLower = resolved.value.toLowerCase();
+        const matchedOpt =
+          radioOptions.find((opt) => opt.text.toLowerCase() === chosenLower) ??
+          radioOptions.find((opt) => opt.text.toLowerCase().includes(chosenLower)) ??
+          radioOptions.find((opt) => chosenLower.includes(opt.text.toLowerCase()));
+
+        if (!matchedOpt) {
+          this.logger.warn(
+            'Computrabajo',
+            `Opción elegida "${resolved.value}" no coincide con radios visibles en "${activeQuestion}".`,
+          );
+          break;
+        }
+
+        const optLoc = detailLocator.locator(`[data-cazador-ct-opt="${matchedOpt.id}"]`).first();
+        await optLoc.scrollIntoViewIfNeeded().catch(() => {});
+        await this.browser.humanDelay(300, 700);
+        await optLoc.click().catch(() => {});
+        lastAnsweredQuestion = activeQuestion;
+        stepsCompleted += 1;
+        await this.browser.humanDelay(800, 1400);
+        continue;
       }
 
-      const activeQuestion = await readLatestQuestion();
-      if (activeQuestion) {
-        lastQuestionText = activeQuestion;
-      }
-
-      // Si hay input de texto libre visible y habilitado, asignarle la pregunta actual como aria-label
-      const inputEnabled = hasInlineInput
-        ? await inlineInput.isEnabled().catch(() => false)
-        : false;
-      if (hasInlineInput && inputEnabled && activeQuestion) {
-        await inlineInput
-          .evaluate((el, questionLabel) => {
-            el.setAttribute('aria-label', questionLabel);
-          }, activeQuestion)
-          .catch(() => {});
-      }
-
-      const earlyStop = await this.formFiller.fillAndResolveStep({
+      // Pregunta de texto libre ("Escribe tu respuesta aquí" + botón flecha ↑)
+      const resolved = await this.formFiller.resolveSingleInlineQuestion({
         page,
-        container: detailLocator,
+        field: {
+          fieldKey: `ct_inline_text_${step}`,
+          label: activeQuestion,
+          type: 'text',
+          required: true,
+        },
         stepIndex: step,
         job,
         candidate,
         applicationId,
-        mode,
       });
-      if (earlyStop) {
-        return { stepsCompleted, hadQuestions, earlyStop };
+      if (resolved.earlyStop) {
+        return { stepsCompleted, hadQuestions, earlyStop: resolved.earlyStop };
+      }
+      if (!resolved.value) {
+        break;
       }
 
-      // Enviar la respuesta actual (botón flecha junto al input, botón submit o Enter)
-      let submittedStep = false;
-      if (hasInlineInput && inputEnabled) {
-        const inputVal = await inlineInput.inputValue().catch(() => '');
-        if (inputVal.trim().length > 0) {
-          const sendBtn = inlineInput
-            .locator(
-              'xpath=ancestor::*[self::form or self::div][1]//button[not(contains(., "Editar")) and not(contains(., "Usar respuesta"))]',
-            )
-            .last();
-          if (await sendBtn.isVisible().catch(() => false)) {
-            await sendBtn.scrollIntoViewIfNeeded().catch(() => {});
-            await this.browser.humanDelay(300, 700);
-            await sendBtn.click().catch(() => {});
-            submittedStep = true;
-          } else {
-            await inlineInput.press('Enter').catch(() => {});
-            submittedStep = true;
-          }
-        }
+      await inlineInput.scrollIntoViewIfNeeded().catch(() => {});
+      await inlineInput.click().catch(() => {});
+      await inlineInput.fill(resolved.value);
+      await this.browser.humanDelay(350, 750);
+
+      const sendBtn = inlineInput
+        .locator(
+          'xpath=ancestor::*[self::form or self::div][1]//button[not(contains(., "Editar")) and not(contains(., "Usar respuesta"))]',
+        )
+        .last();
+      if (await sendBtn.isVisible().catch(() => false)) {
+        await sendBtn.scrollIntoViewIfNeeded().catch(() => {});
+        await sendBtn.click().catch(() => {});
+      } else {
+        await inlineInput.press('Enter').catch(() => {});
       }
 
-      if (!submittedStep) {
-        // En preguntas de radio, al seleccionar la opción suele avanzar sola o habilitar el botón de envío
-        const submitBtn = detailLocator.locator(CT_SELECTORS.submitFormButton).first();
-        if (await submitBtn.isVisible().catch(() => false)) {
-          await submitBtn.scrollIntoViewIfNeeded().catch(() => {});
-          await this.browser.humanDelay(300, 700);
-          await submitBtn.click().catch(() => {});
-          submittedStep = true;
-        }
-      }
-
+      lastAnsweredQuestion = activeQuestion;
       stepsCompleted += 1;
-      // Esperar activamente hasta 12 segundos a que aparezca la siguiente pregunta, "Enviar mi CV" o la confirmación
-      await waitForNextState(lastQuestionText, 12000);
+      await this.browser.humanDelay(800, 1400);
     }
 
     return { stepsCompleted, hadQuestions };

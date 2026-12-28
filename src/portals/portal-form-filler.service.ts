@@ -360,6 +360,75 @@ export class PortalFormFillerService {
   }
 
   /**
+   * Razona con IA/caché una única pregunta inline (ej. chat "Preguntas de selección" de Computrabajo)
+   * y devuelve el valor elegido sin depender de la inspección genérica de formularios.
+   */
+  async resolveSingleInlineQuestion(params: {
+    page: Page;
+    field: PortalFormField;
+    stepIndex: number;
+    job: JobContext;
+    candidate: CandidateBundle;
+    applicationId: number;
+  }): Promise<{ value: string | null; earlyStop?: PortalApplyResult }> {
+    const { page, field, stepIndex, job, candidate, applicationId } = params;
+    this.logger.info(
+      'Apply',
+      `[${job.portal}] Pregunta inline ${stepIndex}: "${field.label}" (${field.type}${field.options ? ` · ${field.options.length} opciones` : ''})`,
+    );
+
+    const plan = await this.reasoner.planStep([field], job, candidate);
+    const answer = plan.answers[0];
+    if (answer) {
+      this.logger.info(
+        'Apply',
+        `  • ${field.label} => "${answer.value}" [${answer.confidence}/${answer.source}] (${answer.reasoning})`,
+      );
+      this.storage.recordApplicationAnswer({
+        applicationId,
+        stepIndex,
+        fieldKey: answer.fieldKey,
+        fieldLabel: field.label,
+        fieldType: field.type,
+        answerValue: answer.value,
+        confidence: answer.confidence,
+        reasoning: answer.reasoning,
+        source: answer.source,
+      });
+    }
+
+    if (plan.needsHuman) {
+      const earlyStop = await this.handleHumanIntervention(
+        page,
+        applicationId,
+        stepIndex,
+        stepIndex - 1,
+        job,
+        candidate,
+        plan,
+        new Map([[field.fieldKey, field]]),
+      );
+      if (earlyStop) {
+        return { value: null, earlyStop };
+      }
+      const normalizedKey = field.label
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const cached = this.storage.getCachedAnswer(normalizedKey);
+      return { value: cached?.answer_value ?? answer?.value ?? null };
+    }
+
+    if (!answer || answer.confidence === 'low' || !answer.value.trim()) {
+      return { value: null };
+    }
+    return { value: answer.value.trim() };
+  }
+
+  /**
    * Pide confirmación manual antes de enviar cuando el modo es `fill-and-pause`.
    * Devuelve true si el usuario aprobó enviar, false si canceló.
    */
