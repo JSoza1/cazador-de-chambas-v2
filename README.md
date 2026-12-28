@@ -9,7 +9,7 @@
 ## ✨ Qué hace el agente
 
 - **🌐 Arquitectura multi-portal extensible**: incluye adaptadores dedicados para **Computrabajo**, **Bumeran** e **Indeed** bajo una interfaz común (`JobPortalAdapter`), lo que permite incorporar nuevos portales en el futuro sin modificar el orquestador ni el motor de IA.
-- **🧠 Razonamiento semántico contra el perfil del candidato**: evalúa cada oferta contra el CV (`private/cv.md`) y las reglas estructuradas (`private/profile.json`: experiencia por tecnología, expectativas salariales multi-moneda `ARS`/`USD`/`EUR`, reglas de modalidad/ubicación `workModeRules` y `decisionRules`), emitiendo puntaje (`0–100`) y justificación. Soporta jornadas **full-time, medio tiempo (part-time) y freelance/por horas** con escalado salarial proporcional automático.
+- **🧠 Razonamiento semántico contra el perfil del candidato**: evalúa cada oferta contra el CV (`private/cv.md`) y las reglas estructuradas (`private/profile.json`: experiencia por tecnología, expectativas salariales multi-moneda `ARS`/`USD`/`EUR`, `excludedLocations`, `workModeRules` y `decisionRules`), emitiendo puntaje (`0–100`) y justificación. Soporta jornadas **full-time, medio tiempo (part-time) y freelance/por horas** con escalado salarial proporcional automático.
 - **⚡ Pipeline en cascada (0 tokens desperdiciados)**:
   1. **Memoria persistente en SQLite**: deduplica por clave compuesta `portal:id` y omite ofertas ya evaluadas con la misma política (`policyHash`), descartadas por idioma, revisadas por humano o ya postuladas.
   2. **Filtro rápido de idioma**: descarta descripciones en idiomas excluidos (`private/keywords.json`) antes de consultar al LLM.
@@ -82,7 +82,7 @@ La carpeta `private/` está excluida en `.gitignore` y `.dockerignore` para prot
 | Plantilla en `config/` | Archivo destino en `private/` | Propósito |
 | --- | --- | --- |
 | `config/cv.example.md` | `private/cv.md` | Tu CV en texto/markdown que lee la IA para evaluar aptitud y responder formularios. |
-| `config/profile.example.json` | `private/profile.json` | Perfil estructurado (contacto, años por tecnología, salarios multi-moneda, disponibilidad, `workModeRules` y `decisionRules`). |
+| `config/profile.example.json` | `private/profile.json` | Perfil estructurado (contacto, años por tecnología, salarios multi-moneda, disponibilidad, `excludedLocations`, `workModeRules` y `decisionRules`). |
 | `config/searches.example.json` | `private/searches.json` | URLs de búsqueda configuradas por portal (`computrabajo` / `bumeran` / `indeed`) con tus filtros nativos. |
 | `config/keywords.example.json` | `private/keywords.json` | Lista editable de frases para el filtro local de idioma (`language`). |
 | *(opcional)* | `private/<tu-cv>.pdf` | Tu CV en PDF para adjuntar en formularios que lo soliciten (referenciado en `cvPdfPath` dentro de `profile.json`). |
