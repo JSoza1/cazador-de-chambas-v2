@@ -1,31 +1,32 @@
 # 🎯 Cazador de Chambas V2 — Agente de Búsqueda
 
-**Cazador de Chambas** es un **agente autónomo modular** diseñado para buscar ofertas laborales en **Computrabajo**, **Bumeran** e **Indeed**, razonar semánticamente su compatibilidad contra tu CV y tus reglas de carrera con IA, y ejecutar acciones reales en el navegador para completar postulaciones — todo orquestado desde un proceso standalone de **NestJS 11**, con memoria persistente en **SQLite nativo (`node:sqlite`)**, control conversacional por **Telegram (Tool Calling)** y despliegue listo para **local o VPS (Docker / Dokploy)**.
+**Cazador de Chambas** es un **agente autónomo modular** diseñado para buscar ofertas laborales en **Computrabajo**, **Bumeran** e **Indeed**, evaluar semánticamente su compatibilidad contra el CV y las reglas de carrera del candidato mediante IA, y ejecutar acciones reales en el navegador para completar postulaciones — todo orquestado desde un proceso standalone de **NestJS 11**, con memoria persistente en **SQLite nativo (`node:sqlite`)**, control conversacional por **Telegram (Tool Calling)** y despliegue listo para **entorno local o VPS (Docker / Dokploy)**.
 
-> Pensado para cualquier profesional que quiera automatizar su búsqueda laboral multi-portal con **arquitectura limpia**, **bajo consumo de tokens**, **seguridad por diseño** y **control total** desde consola o Telegram.
+> Diseñado para automatizar búsquedas laborales multi-portal con **arquitectura limpia**, **bajo consumo de tokens**, **seguridad por diseño** y **control total** desde consola o Telegram.
 
 ---
 
-## ✨ Qué hace el agente
+## ✨ Características principales
 
-- **🌐 Arquitectura multi-portal extensible**: incluye adaptadores dedicados para **Computrabajo**, **Bumeran** e **Indeed** bajo una interfaz común (`JobPortalAdapter`), lo que permite incorporar nuevos portales en el futuro sin modificar el orquestador ni el motor de IA.
-- **🧠 Razonamiento semántico contra el perfil del candidato**: evalúa cada oferta contra el CV (`private/cv.md`) y las reglas estructuradas (`private/profile.json`: experiencia por tecnología, expectativas salariales multi-moneda `ARS`/`USD`/`EUR`, `excludedLocations`, `workModeRules` y `decisionRules`), emitiendo puntaje (`0–100`) y justificación. Soporta jornadas **full-time, medio tiempo (part-time) y freelance/por horas** con escalado salarial proporcional automático.
+- **🌐 Arquitectura multi-portal extensible**: incluye adaptadores dedicados para **Computrabajo**, **Bumeran** e **Indeed** bajo una interfaz común (`JobPortalAdapter`), lo que permite incorporar nuevos portales sin modificar el orquestador ni el motor de IA.
+- **🧠 Razonamiento semántico contra el perfil del candidato**: evalúa cada oferta contra el CV (`private/cv.md`) y las reglas estructuradas (`private/profile.json`: experiencia por tecnología, expectativas salariales multi-moneda `ARS`/`USD`/`EUR`, `excludedLocations`, `workModeRules` y `decisionRules`), emitiendo puntaje (`0–100`) y justificación. Soporta jornadas **full-time, medio tiempo (part-time) y freelance/por horas** con escalado salarial proporcional automático, y aplica `excludedLocations` como exclusión estricta para modalidades presenciales/híbridas sin restringir puestos 100% remotos.
 - **⚡ Pipeline en cascada (0 tokens desperdiciados)**:
   1. **Memoria persistente en SQLite**: deduplica por clave compuesta `portal:id` y omite ofertas ya evaluadas con la misma política (`policyHash`), descartadas por idioma, revisadas por humano o ya postuladas.
   2. **Filtro rápido de idioma**: descarta descripciones en idiomas excluidos (`private/keywords.json`) antes de consultar al LLM.
-  3. **Evaluación con IA**: evalúa semánticamente título, descripción, stack, experiencia, modalidad y ubicación sobre las ofertas nuevas que superaron el filtro de idioma.
-- **📋 Resumen inteligente de ofertas no postuladas**: al finalizar cada búsqueda, envía por Telegram un listado con el motivo y el enlace de las ofertas nuevas que no se postularon, recordándolas en SQLite (`notified_not_applied`) para no repetir avisos en corridas posteriores.
+  3. **Evaluación con IA**: analiza semánticamente título, descripción, stack, experiencia, modalidad y ubicación sobre las ofertas nuevas que superaron el filtro de idioma.
+- **📋 Resumen inteligente de ofertas no postuladas**: al finalizar cada búsqueda, envía por Telegram un listado con el motivo y el enlace de las ofertas nuevas que no se postularon, registrándolas en SQLite (`notified_not_applied`) para evitar notificaciones repetidas en ciclos posteriores.
 - **🤖 Acciones en formularios dinámicos de postulación**:
-  - Soporta tanto postulación directa en un clic como formularios multi-paso (incluyendo **Indeed SmartApply** en pestaña secundaria con cierre automático al finalizar), preguntas del empleador (`text`, `number`, `tel`, `email`, `textarea`, `select`, `radio`, `checkbox`, `file`) y detección automática de ofertas con redirección a sitios externos de empresas (las notifica por Telegram sin intentar automatizarlas).
-  - Combina razonamiento IA + caché de respuestas en SQLite (`answer_cache`) + validación estricta con **Zod 4**: devuelve cifras limpias en preguntas salariales/numéricas (ajustándose inteligentemente al rango publicado y a jornadas part-time), evita resubir el CV si ya está cargado en la cuenta, confirma la pantalla final antes de marcar como enviada y solicita intervención humana cuando falta un dato obligatorio.
-- **🛡️ Modos progresivos y guardrails en vivo**:
+  - Soporta postulación directa en un clic (incluyendo **Postulación rápida** en Bumeran), formularios multi-paso (incluyendo **Indeed SmartApply** en pestaña secundaria con cierre automático al finalizar), preguntas del empleador (`text`, `number`, `tel`, `email`, `textarea`, `select`, `radio`, `checkbox`, `file`) y detección automática de ofertas con redirección a sitios externos (notificadas por Telegram sin intentar automatizarlas).
+  - Verifica el estado de postulación acotado al panel de detalle del aviso, combina razonamiento IA + caché de respuestas en SQLite (`answer_cache`) + validación estricta con **Zod 4**, devuelve cifras limpias en preguntas salariales/numéricas, evita resubir el CV si ya figura cargado en la cuenta y solicita intervención humana cuando falta un dato obligatorio.
+- **🛡️ Modos progresivos, arranque resiliente y guardrails en vivo**:
   - `dry-run`: evalúa ofertas con IA sin abrir formularios ni postular.
   - `fill-and-pause`: completa preguntas con IA y pausa antes de enviar para confirmación manual.
   - `auto-submit`: postula automáticamente cuando la confianza es alta, respetando límites por búsqueda y por día.
+  - **Arranque resiliente en modo `daemon`**: si faltan archivos en `private/`, no hay búsquedas habilitadas o existe un error de configuración, el proceso mantiene activo el polling de Telegram, informa el detalle por chat y permite corregir o adjuntar los archivos para reanudar automáticamente sin entrar en bucles de reinicio.
   - **Gestión de memoria**: recicla Chromium al finalizar cada búsqueda para liberar la RAM acumulada por las SPA y cierra el navegador por completo entre ciclos.
 - **💬 Agente conversacional en Telegram (Tool Calling)**:
-  - Control remoto en lenguaje natural incluso durante una búsqueda: gestionar frases del filtro de idioma (aplican al pasar de página), administrar datos extra en memoria persistente (`set_memory` / `list_memory` / `delete_memory`), activar/desactivar portales completos (`computrabajo`, `bumeran`, `indeed`), consultar portales activos, resetear ofertas fallidas/pendientes de un portal, programar horarios fijos o intervalos, consultar estadísticas por portal, postular a una URL puntual, abrir login manual, consultar cómo actualizar archivos y frenar/disparar con `detener` o `iniciar`.
-  - **Carga remota y segura de `private/`**: si se despliega en un VPS sin archivos privados, el agente queda en espera y permite enviar `cv.md`, `profile.json`, `searches.json`, `keywords.json` y el `.pdf` como adjuntos en el chat autorizado (validados con lista blanca, firma mágica PDF y Zod antes de guardarse).
+  - Control remoto en lenguaje natural incluso durante una búsqueda: gestionar frases del filtro de idioma (aplican al pasar de página), administrar datos extra en memoria persistente (`set_memory` / `list_memory` / `delete_memory`), activar/desactivar portales completos (`computrabajo`, `bumeran`, `indeed`), consultar portales activos, resetear ofertas fallidas/pendientes de un portal, programar horarios fijos o intervalos, consultar estadísticas por portal, postular a una URL puntual, abrir login manual, consultar cómo actualizar archivos privados y detener o iniciar ciclos con `detener` / `iniciar`.
+  - **Carga y actualización remota de `private/`**: permite enviar `cv.md`, `profile.json`, `searches.json`, `keywords.json` y el `.pdf` como adjuntos en el chat autorizado (validados con lista blanca, firma mágica PDF y Zod antes de guardarse).
 
 ---
 
@@ -63,7 +64,7 @@ npm run browser:install
 ```
 
 ### 2. Configurar variables de entorno (`.env`)
-Copiá la plantilla y completá tu proveedor de IA, límites y (opcionalmente) Telegram:
+Copiar la plantilla y completar las credenciales del proveedor de IA, los límites de ejecución y (opcionalmente) Telegram:
 ```bash
 cp .env.example .env
 ```
@@ -74,18 +75,18 @@ Ejemplos de `LLM_BASE_URL`:
 - **LM Studio (local)**: `http://127.0.0.1:1234/v1`
 - **OpenAI**: `https://api.openai.com/v1`
 
-> **Tip para modelos de razonamiento (*thinking*):** dejá `LLM_USE_JSON_MODE=false` y `LLM_MAX_TOKENS=8192` para que el razonamiento interno no trunque la salida JSON.
+> **Nota para modelos de razonamiento (*thinking*):** se recomienda mantener `LLM_USE_JSON_MODE=false` y `LLM_MAX_TOKENS=8192` para que el razonamiento interno no trunque la salida JSON.
 
 ### 3. Crear los archivos privados (`private/`) a partir de `config/`
-La carpeta `private/` está excluida en `.gitignore` y `.dockerignore` para proteger tus datos personales. La carpeta **`config/`** contiene todas las plantillas listas para copiar y adaptar:
+La carpeta `private/` está excluida en `.gitignore` y `.dockerignore` para proteger los datos personales del candidato. La carpeta **`config/`** contiene las plantillas listas para copiar y adaptar:
 
 | Plantilla en `config/` | Archivo destino en `private/` | Propósito |
 | --- | --- | --- |
-| `config/cv.example.md` | `private/cv.md` | Tu CV en texto/markdown que lee la IA para evaluar aptitud y responder formularios. |
+| `config/cv.example.md` | `private/cv.md` | CV en texto/markdown utilizado por la IA para evaluar compatibilidad y responder formularios. |
 | `config/profile.example.json` | `private/profile.json` | Perfil estructurado (contacto, años por tecnología, salarios multi-moneda, disponibilidad, `excludedLocations`, `workModeRules` y `decisionRules`). |
-| `config/searches.example.json` | `private/searches.json` | URLs de búsqueda configuradas por portal (`computrabajo` / `bumeran` / `indeed`) con tus filtros nativos. |
+| `config/searches.example.json` | `private/searches.json` | URLs de búsqueda configuradas por portal (`computrabajo` / `bumeran` / `indeed`) con los filtros nativos deseados. |
 | `config/keywords.example.json` | `private/keywords.json` | Lista editable de frases para el filtro local de idioma (`language`). |
-| *(opcional)* | `private/<tu-cv>.pdf` | Tu CV en PDF para adjuntar en formularios que lo soliciten (referenciado en `cvPdfPath` dentro de `profile.json`). |
+| *(opcional)* | `private/<cv>.pdf` | CV en PDF para adjuntar en formularios que lo soliciten (referenciado en `cvPdfPath` dentro de `profile.json`). |
 
 ### 4. Validar entorno, guardar sesiones y arrancar
 ```bash
@@ -113,50 +114,50 @@ npm run start:visible   # con ventana de Chrome visible
 El proyecto incluye `Dockerfile`, `docker/entrypoint.sh`, `.dockerignore` y `docker-compose.yml` listos para correr en un **único contenedor** que integra el agente multi-portal, SQLite persistente, perfil persistente de Chromium y un **visor noVNC opcional por variable de entorno**.
 
 ### 1. Crear el servicio en Dokploy
-1. En Dokploy, creá un servicio de tipo **Compose** conectado a tu repositorio de GitHub (Dokploy detectará `docker-compose.yml` y construirá con `Dockerfile`).
-2. En la pestaña **Environment** cargá las variables basadas en `.env.example`:
+1. En Dokploy, crear un servicio de tipo **Compose** conectado al repositorio Git (Dokploy detecta `docker-compose.yml` y construye con `Dockerfile`).
+2. En la pestaña **Environment**, cargar las variables basadas en `.env.example`:
    - `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`
-   - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` *(necesarios para subir archivos y controlar el agente remotamente)*
-   - `TZ` *(tu zona horaria IANA, ej. `America/Argentina/Buenos_Aires`, `Europe/Madrid`, `America/Bogota`, para que los horarios fijos y los logs coincidan con tu hora local)*
+   - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` *(requeridos para gestión remota y carga de archivos)*
+   - `TZ` *(zona horaria IANA, ej. `America/Argentina/Buenos_Aires`, `Europe/Madrid`, `America/Bogota`, para alinear horarios fijos y logs)*
    - `CONTAINER_MEM_LIMIT` / `CONTAINER_MEMSWAP_LIMIT` *(opcionales; defaults `2048m` y `3072m`)*
    - Para el **primer arranque (login inicial y verificación visual)**:
      ```env
      APPLY_MODE=auto-submit
      HEADLESS=false
      ENABLE_VNC=true
-     VNC_PASSWORD=elegi-una-clave-fuerte
+     VNC_PASSWORD=clave-segura
      VNC_PORT=6081
      ```
-3. Desplegá (**Deploy**). Dokploy creará automáticamente dos volúmenes persistentes (`cazador_data` para SQLite + sesiones de Chromium, y `cazador_private` para tus archivos privados), por lo que **tus datos sobreviven a cada rebuild y `git push`**.
+3. Ejecutar **Deploy**. Dokploy crea dos volúmenes persistentes (`cazador_data` para SQLite + sesiones de Chromium, y `cazador_private` para los archivos privados), preservando los datos entre despliegues.
 
-### 2. Enviar los archivos de `private/` por Telegram (sin SSH ni SFTP)
-Al detectar que `private/` está vacío en el VPS, el agente **no se detiene con error**: queda en modo espera y te envía un mensaje por Telegram indicando qué archivos faltan.
-1. Enviá como archivos adjuntos en tu chat autorizado: `cv.md`, `profile.json`, `searches.json`, `keywords.json` (y opcionalmente tu `.pdf`).
+### 2. Carga remota de `private/` por Telegram (sin SSH ni SFTP)
+Al detectar que `private/` está vacío o contiene un error de configuración en modo `daemon`, el agente permanece activo escuchando Telegram e informa el estado en el chat autorizado.
+1. Adjuntar en el chat autorizado: `cv.md`, `profile.json`, `searches.json`, `keywords.json` (y opcionalmente el `.pdf`).
 2. Cada archivo se valida con lista blanca + esquema **Zod** (y firma `%PDF-` para PDFs) antes de guardarse en el volumen persistente.
-3. Apenas recibe todos los obligatorios, el agente arranca automáticamente. En el futuro podés reenviar cualquier archivo para actualizarlo en caliente.
+3. Al completarse los archivos obligatorios, el agente inicia automáticamente. Cualquier archivo puede reenviarse posteriormente para actualizarse.
 
 ### 3. Login inicial y verificación visual vía túnel SSH seguro (noVNC)
 Por seguridad, `docker-compose.yml` enlaza el puerto noVNC (`VNC_PORT`, por defecto `6081`) **únicamente a `127.0.0.1`** dentro del VPS (**0 puertos expuestos a Internet**).
 
-1. Desde tu PC abrí un túnel SSH cifrado hacia tu VPS:
+1. Abrir un túnel SSH cifrado hacia el VPS:
    ```bash
-   ssh -L 6081:127.0.0.1:6081 usuario@tu-vps
+   ssh -L 6081:127.0.0.1:6081 usuario@servidor-vps
    ```
-   *(Si tu VPS usa un puerto SSH personalizado, agregá `-p <puerto_ssh>`).*
-2. Abrí en tu navegador local `http://localhost:6081/vnc.html` e ingresá tu `VNC_PASSWORD`.
-3. Cuando el agente detecte que falta iniciar sesión en Computrabajo, Bumeran o Indeed (o al enviar `login computrabajo` / `login bumeran` / `login indeed` por Telegram), abrirá la pantalla de acceso en Chrome y enviará un aviso por Telegram. Tras iniciar sesión manualmente (resolviendo 2FA/CAPTCHA si el portal lo solicita) y responder **`listo`** en Telegram, las sesiones quedarán guardadas en el volumen persistente.
+   *(Agregar `-p <puerto_ssh>` si el servidor utiliza un puerto SSH personalizado).*
+2. Acceder en el navegador local a `http://localhost:6081/vnc.html` e ingresar `VNC_PASSWORD`.
+3. Cuando el agente detecta falta de sesión en Computrabajo, Bumeran o Indeed (o mediante `login computrabajo` / `login bumeran` / `login indeed` en Telegram), abre la pantalla de acceso en Chrome y notifica por Telegram. Tras iniciar sesión manualmente y responder **`listo`** en Telegram, las sesiones quedan persistidas en el volumen.
 
-### 4. Pasar a modo 24/7 con ahorro de RAM
-Cuando confirmes que quedó logueado y funcionando correctamente:
-1. En Dokploy → **Environment** cambiá:
+### 4. Operación 24/7 con ahorro de RAM
+Una vez guardadas las sesiones:
+1. En Dokploy → **Environment**, configurar:
    ```env
    ENABLE_VNC=false
    HEADLESS=false
    ```
-   *(Con `ENABLE_VNC=false` y `HEADLESS=false`, el contenedor arranca solo una pantalla virtual mínima `Xvfb` de ~15 MB sin VNC ni puertos abiertos, evitando los rechazos `403 Forbidden` que algunos WAF aplican a navegadores `--headless`. Si ambos portales te aceptan `HEADLESS=true`, también podés usarlo).*
-2. Tocá **Deploy** (o **Redeploy**) en Dokploy para recrear el contenedor con las nuevas variables *(un `Stop + Start` mantiene las variables anteriores)*. Chromium se cierra automáticamente entre ciclos para liberar RAM.
+   *(Con `ENABLE_VNC=false` y `HEADLESS=false`, el contenedor inicia únicamente una pantalla virtual mínima `Xvfb` de ~15 MB sin VNC ni puertos abiertos, evitando rechazos `403 Forbidden` de WAF sobre navegadores `--headless`. Si los portales aceptan `HEADLESS=true`, también es compatible).*
+2. Ejecutar **Deploy** (o **Redeploy**) en Dokploy para aplicar las nuevas variables *(un `Stop + Start` conserva el entorno anterior)*. Chromium se cierra automáticamente entre ciclos para liberar RAM.
 
-> **Convivencia Local vs VPS:** si querés hacer pruebas en tu PC local usando el **mismo** bot de Telegram, presioná **Stop** en Dokploy primero para evitar conflictos de polling (`409 Conflict`) o sesiones simultáneas desde dos IPs distintas. Cuando termines, hacé `git push` y volvé a iniciar el servicio en Dokploy.
+> **Convivencia Local vs VPS:** antes de realizar pruebas locales con el **mismo** bot de Telegram, detener el servicio en Dokploy para evitar conflictos de polling (`409 Conflict`) o sesiones simultáneas desde distintas IPs.
 
 ---
 
