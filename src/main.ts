@@ -65,8 +65,10 @@ function runStartupChecklist(params: {
   telegramEnabled: boolean;
   effectiveMode: string;
   scheduleDescription?: string;
+  allowNoEnabledSearches?: boolean;
 }): void {
-  const { config, logger, telegramEnabled, effectiveMode, scheduleDescription } = params;
+  const { config, logger, telegramEnabled, effectiveMode, scheduleDescription, allowNoEnabledSearches } =
+    params;
   const baseUrl = config.env.LLM_BASE_URL.replace(/\/+$/, '');
   const isLocalLlm =
     baseUrl.startsWith('http://localhost') || baseUrl.startsWith('http://127.0.0.1');
@@ -105,13 +107,20 @@ function runStartupChecklist(params: {
   const searches = config.loadSearches();
   const enabledSearches = searches.filter((entry) => entry.enabled);
   if (enabledSearches.length === 0) {
-    throw new AppError('CONFIG_INVALID', 'No hay búsquedas habilitadas en private/searches.json.');
+    if (!allowNoEnabledSearches) {
+      throw new AppError('CONFIG_INVALID', 'No hay búsquedas habilitadas en private/searches.json.');
+    }
+    logger.warn(
+      'Checklist',
+      `⚠️  Búsquedas: 0/${searches.length} activas (enviá searches.json o activá búsquedas por Telegram).`,
+    );
+  } else {
+    const portalsUsed = Array.from(new Set(enabledSearches.map((s) => s.portal))).join(', ');
+    logger.success(
+      'Checklist',
+      `🔍 Búsquedas: ${enabledSearches.length}/${searches.length} activas (portales: ${portalsUsed})`,
+    );
   }
-  const portalsUsed = Array.from(new Set(enabledSearches.map((s) => s.portal))).join(', ');
-  logger.success(
-    'Checklist',
-    `🔍 Búsquedas: ${enabledSearches.length}/${searches.length} activas (portales: ${portalsUsed})`,
-  );
 
   const keywords = config.loadKeywords();
   logger.success(
@@ -312,13 +321,40 @@ async function bootstrap(): Promise<void> {
           await telegramBot.notifyPrivateFilesReady();
         }
 
-        runStartupChecklist({
-          config,
-          logger,
-          telegramEnabled: telegramBot.isEnabled,
-          effectiveMode: defaultModeOverride ?? config.env.APPLY_MODE,
-          scheduleDescription: scheduleService.describeSchedule(),
-        });
+        // Si hay cualquier error de configuración en private/ con Telegram activo, esperar sin crashear para poder corregirlo por chat
+        let notifiedConfigError = false;
+        while (!stopRequested) {
+          try {
+            runStartupChecklist({
+              config,
+              logger,
+              telegramEnabled: telegramBot.isEnabled,
+              effectiveMode: defaultModeOverride ?? config.env.APPLY_MODE,
+              scheduleDescription: scheduleService.describeSchedule(),
+              allowNoEnabledSearches: telegramBot.isEnabled,
+            });
+            break;
+          } catch (checklistError) {
+            if (!telegramBot.isEnabled) {
+              throw checklistError;
+            }
+            const appErr = toAppError(checklistError);
+            if (!notifiedConfigError) {
+              logger.warn('Daemon', `Esperando corrección de configuración vía Telegram: ${appErr.message}`);
+              telegramBot.startPolling();
+              await telegramBot.notifyInterventionNeeded(
+                'Configuración',
+                `${appErr.message}\n\nEnviame el archivo corregido por este chat (cv.md, profile.json, searches.json o keywords.json) y arranco automáticamente.`,
+              );
+              notifiedConfigError = true;
+            }
+            await new Promise((resolvePromise) => setTimeout(resolvePromise, 3000));
+          }
+        }
+        if (stopRequested) break;
+        if (notifiedConfigError) {
+          await telegramBot.notifyPrivateFilesReady();
+        }
 
         telegramBot.startPolling();
         logger.info(
