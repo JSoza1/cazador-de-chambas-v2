@@ -329,22 +329,27 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
         (await detailLocator.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false)) ||
         (await page.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false));
 
-      if (stillHasInlineQuestions || (!confirmed && stillHasApplyBtn)) {
-        const reason = stillHasInlineQuestions
-          ? 'Quedaron preguntas de selección pendientes sin completar en Computrabajo.'
-          : 'No se confirmó el envío en Computrabajo (el botón "Postularme" sigue activo).';
-        this.logger.warn('Computrabajo', `${reason} Oferta: "${job.title}"`);
-        this.storage.updateApplication(appId, 'failed', stepsCompleted, {
-          code: 'APPLY_NOT_CONFIRMED',
-          message: reason,
-        });
-        this.storage.updateJobStatus(job.jobKey, 'apply_failed');
-        return {
-          status: 'failed',
-          stepsCompleted,
-          errorCode: 'APPLY_NOT_CONFIRMED',
-          errorMessage: reason,
-        };
+      if (stillHasInlineQuestions || !confirmed) {
+        const shouldFail = stillHasInlineQuestions || inlineResult.hadQuestions || stillHasApplyBtn;
+        if (shouldFail) {
+          const reason = stillHasInlineQuestions
+            ? 'Quedaron preguntas de selección pendientes sin completar en Computrabajo.'
+            : inlineResult.hadQuestions
+              ? 'No se vio confirmación final ("¡Te postulaste correctamente!") tras responder preguntas en Computrabajo.'
+              : 'No se confirmó el envío en Computrabajo (el botón "Postularme" sigue activo).';
+          this.logger.warn('Computrabajo', `${reason} Oferta: "${job.title}"`);
+          this.storage.updateApplication(appId, 'failed', stepsCompleted, {
+            code: 'APPLY_NOT_CONFIRMED',
+            message: reason,
+          });
+          this.storage.updateJobStatus(job.jobKey, 'apply_failed');
+          return {
+            status: 'failed',
+            stepsCompleted,
+            errorCode: 'APPLY_NOT_CONFIRMED',
+            errorMessage: reason,
+          };
+        }
       }
 
       stepsCompleted = Math.max(1, stepsCompleted);
@@ -373,8 +378,9 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
   }
 
   /**
-   * Resuelve paso a paso el panel inline "Preguntas de selección" de Computrabajo
-   * (donde las preguntas se responden de a una dentro del panel derecho con IA/caché).
+   * Resuelve paso a paso el panel inline "Preguntas de selección" de Computrabajo.
+   * Soporta múltiples preguntas encadenadas (texto libre u opciones/radios), scroll automático
+   * hacia abajo, espera activa de hasta 12s entre preguntas y clic final en "Enviar mi CV".
    */
   private async handleInlineSelectionQuestions(
     page: Page,
@@ -383,11 +389,95 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
     candidate: CandidateBundle,
     applicationId: number,
     mode: ApplyMode,
-  ): Promise<{ stepsCompleted: number; earlyStop?: PortalApplyResult }> {
+  ): Promise<{ stepsCompleted: number; hadQuestions: boolean; earlyStop?: PortalApplyResult }> {
     let stepsCompleted = 0;
-    const maxInlineSteps = 10;
+    let hadQuestions = false;
+    let lastQuestionText = '';
+    const maxInlineSteps = 15;
+
+    const scrollPanelToBottom = async (): Promise<void> => {
+      await detailLocator
+        .evaluate((root) => {
+          root.scrollTop = root.scrollHeight;
+          const scrollables = root.querySelectorAll<HTMLElement>('*');
+          for (const el of scrollables) {
+            if (el.scrollHeight > el.clientHeight + 20) {
+              el.scrollTop = el.scrollHeight;
+            }
+          }
+        })
+        .catch(() => {});
+    };
+
+    const readLatestQuestion = async (): Promise<string> =>
+      detailLocator
+        .evaluate((root) => {
+          const ignored = [
+            'preguntas de selección',
+            'ya casi estamos',
+            'respuesta generada con ia',
+            'editar',
+            'usar respuesta',
+            'escribe tu respuesta',
+            'volver al detalle',
+            'enviar mi cv',
+            'ofertas similares',
+          ];
+          const candidates = Array.from(
+            root.querySelectorAll<HTMLElement>('h2, h3, h4, strong, p, label'),
+          )
+            .filter((el) => {
+              const style = window.getComputedStyle(el);
+              return (
+                style.display !== 'none' &&
+                style.visibility !== 'hidden' &&
+                el.offsetParent !== null &&
+                !el.closest('button')
+              );
+            })
+            .map((el) => el.innerText.replace(/\s+/g, ' ').trim())
+            .filter((txt) => {
+              if (txt.length < 6 || txt.length > 260) return false;
+              const lower = txt.toLowerCase();
+              return !ignored.some((ign) => lower.includes(ign));
+            });
+
+          // Tomar siempre la ÚLTIMA pregunta visible (las anteriores quedan arriba en el historial del chat)
+          const withQuestionMark = candidates.filter((txt) => txt.includes('?') || txt.includes('¿'));
+          if (withQuestionMark.length > 0) {
+            return withQuestionMark[withQuestionMark.length - 1] ?? '';
+          }
+          return candidates[candidates.length - 1] ?? '';
+        })
+        .catch(() => '');
+
+    const waitForNextState = async (previousQuestion: string, timeoutMs = 12000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        await scrollPanelToBottom();
+        const isConfirmed =
+          (await detailLocator.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false)) ||
+          (await page.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false));
+        if (isConfirmed) return;
+
+        const hasSendCv =
+          (await detailLocator.locator(CT_SELECTORS.sendCvButton).first().isVisible().catch(() => false)) ||
+          (await page.locator(CT_SELECTORS.sendCvButton).first().isVisible().catch(() => false));
+        if (hasSendCv) return;
+
+        const currentQuestion = await readLatestQuestion();
+        if (currentQuestion && currentQuestion !== previousQuestion) {
+          // Dar un breve respiro para que terminen de renderizarse las opciones o la sugerencia de IA
+          await this.browser.humanDelay(700, 1100);
+          return;
+        }
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
+      }
+    };
 
     for (let step = 1; step <= maxInlineSteps; step++) {
+      await scrollPanelToBottom();
+
       const hasHeader = await detailLocator
         .locator(CT_SELECTORS.inlineQuestionHeader)
         .first()
@@ -395,27 +485,26 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
         .catch(() => false);
       const inlineInput = page.locator(CT_SELECTORS.inlineQuestionInput).first();
       const hasInlineInput = await inlineInput.isVisible().catch(() => false);
-
-      if (!hasHeader && !hasInlineInput) {
-        break;
-      }
-
-      const alreadyConfirmed = await detailLocator
-        .locator(CT_SELECTORS.appliedBadge)
-        .first()
-        .isVisible()
-        .catch(() => false);
-      if (alreadyConfirmed) {
-        break;
-      }
-
-      // Si ya apareció el botón final "Enviar mi CV" (tras responder las preguntas), hacer clic para confirmar la postulación
       const sendCvBtn = detailLocator.locator(CT_SELECTORS.sendCvButton).first();
       const sendCvBtnFallback = page.locator(CT_SELECTORS.sendCvButton).first();
       const hasSendCv =
         (await sendCvBtn.isVisible().catch(() => false)) ||
         (await sendCvBtnFallback.isVisible().catch(() => false));
-      if (hasSendCv && !hasInlineInput) {
+
+      if (!hasHeader && !hasInlineInput && !hasSendCv) {
+        break;
+      }
+      hadQuestions = true;
+
+      const alreadyConfirmed =
+        (await detailLocator.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false)) ||
+        (await page.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false));
+      if (alreadyConfirmed) {
+        break;
+      }
+
+      // Si ya apareció el botón final "Enviar mi CV", hacer clic y esperar hasta 10s la confirmación
+      if (hasSendCv) {
         const targetBtn = (await sendCvBtn.isVisible().catch(() => false))
           ? sendCvBtn
           : sendCvBtnFallback;
@@ -423,40 +512,41 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
         await this.browser.humanDelay(400, 900);
         await targetBtn.click().catch(() => {});
         stepsCompleted += 1;
-        await this.browser.humanDelay(1800, 2800);
+        await waitForNextState(lastQuestionText, 10000);
         break;
       }
 
-      // Extraer el enunciado real de la pregunta visible y asignarlo como aria-label del input para que FormReasoner lo lea exacto
-      if (hasInlineInput) {
-        const extractedQuestion = await detailLocator
-          .evaluate((root) => {
-            const ignored = [
-              'preguntas de selección',
-              'ya casi estamos',
-              'respuesta generada con ia',
-              'editar',
-              'usar respuesta',
-              'escribe tu respuesta',
-            ];
-            const candidates = Array.from(root.querySelectorAll<HTMLElement>('h2, h3, h4, strong, p, label'))
-              .map((el) => el.innerText.replace(/\s+/g, ' ').trim())
-              .filter((txt) => {
-                if (txt.length < 6 || txt.length > 260) return false;
-                const lower = txt.toLowerCase();
-                return !ignored.some((ign) => lower.includes(ign));
-              });
-            return candidates.find((txt) => txt.includes('?') || txt.includes('¿')) ?? candidates[0] ?? '';
-          })
-          .catch(() => '');
-
-        if (extractedQuestion) {
-          await inlineInput
-            .evaluate((el, questionLabel) => {
-              el.setAttribute('aria-label', questionLabel);
-            }, extractedQuestion)
-            .catch(() => {});
+      const extractedQuestion = await readLatestQuestion();
+      if (extractedQuestion && extractedQuestion === lastQuestionText && step > 1) {
+        // Todavía cargando la pregunta siguiente: esperar hasta 12s a que cambie o aparezca "Enviar mi CV"
+        await waitForNextState(lastQuestionText, 12000);
+        const refreshedQuestion = await readLatestQuestion();
+        const refreshedSendCv =
+          (await sendCvBtn.isVisible().catch(() => false)) ||
+          (await sendCvBtnFallback.isVisible().catch(() => false));
+        if (refreshedSendCv) {
+          continue;
         }
+        if (!refreshedQuestion || refreshedQuestion === lastQuestionText) {
+          break;
+        }
+      }
+
+      const activeQuestion = await readLatestQuestion();
+      if (activeQuestion) {
+        lastQuestionText = activeQuestion;
+      }
+
+      // Si hay input de texto libre visible y habilitado, asignarle la pregunta actual como aria-label
+      const inputEnabled = hasInlineInput
+        ? await inlineInput.isEnabled().catch(() => false)
+        : false;
+      if (hasInlineInput && inputEnabled && activeQuestion) {
+        await inlineInput
+          .evaluate((el, questionLabel) => {
+            el.setAttribute('aria-label', questionLabel);
+          }, activeQuestion)
+          .catch(() => {});
       }
 
       const earlyStop = await this.formFiller.fillAndResolveStep({
@@ -469,27 +559,33 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
         mode,
       });
       if (earlyStop) {
-        return { stepsCompleted, earlyStop };
+        return { stepsCompleted, hadQuestions, earlyStop };
       }
 
       // Enviar la respuesta actual (botón flecha junto al input, botón submit o Enter)
       let submittedStep = false;
-      if (hasInlineInput) {
-        const sendBtn = inlineInput
-          .locator('xpath=ancestor::*[self::form or self::div][1]//button[not(contains(., "Editar")) and not(contains(., "Usar respuesta"))]')
-          .last();
-        if (await sendBtn.isVisible().catch(() => false)) {
-          await sendBtn.scrollIntoViewIfNeeded().catch(() => {});
-          await this.browser.humanDelay(300, 700);
-          await sendBtn.click().catch(() => {});
-          submittedStep = true;
-        } else {
-          await inlineInput.press('Enter').catch(() => {});
-          submittedStep = true;
+      if (hasInlineInput && inputEnabled) {
+        const inputVal = await inlineInput.inputValue().catch(() => '');
+        if (inputVal.trim().length > 0) {
+          const sendBtn = inlineInput
+            .locator(
+              'xpath=ancestor::*[self::form or self::div][1]//button[not(contains(., "Editar")) and not(contains(., "Usar respuesta"))]',
+            )
+            .last();
+          if (await sendBtn.isVisible().catch(() => false)) {
+            await sendBtn.scrollIntoViewIfNeeded().catch(() => {});
+            await this.browser.humanDelay(300, 700);
+            await sendBtn.click().catch(() => {});
+            submittedStep = true;
+          } else {
+            await inlineInput.press('Enter').catch(() => {});
+            submittedStep = true;
+          }
         }
       }
 
       if (!submittedStep) {
+        // En preguntas de radio, al seleccionar la opción suele avanzar sola o habilitar el botón de envío
         const submitBtn = detailLocator.locator(CT_SELECTORS.submitFormButton).first();
         if (await submitBtn.isVisible().catch(() => false)) {
           await submitBtn.scrollIntoViewIfNeeded().catch(() => {});
@@ -499,15 +595,12 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
         }
       }
 
-      if (!submittedStep) {
-        break;
-      }
-
       stepsCompleted += 1;
-      await this.browser.humanDelay(1600, 2600);
+      // Esperar activamente hasta 12 segundos a que aparezca la siguiente pregunta, "Enviar mi CV" o la confirmación
+      await waitForNextState(lastQuestionText, 12000);
     }
 
-    return { stepsCompleted };
+    return { stepsCompleted, hadQuestions };
   }
 
   /** Lee título, descripción (con reintentos cortos) y disponibilidad de botón "Postularme" en la página actual. */
