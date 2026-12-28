@@ -26,18 +26,13 @@ const CT_SELECTORS = {
     'div[div_offer_detail], .box_detail, [data-testid="offer-detail"], main article, main',
   applyButton:
     'a:has-text("Postularme"), button:has-text("Postularme"), a[data-apply-btn], button[data-apply-btn], a:has-text("Aplicar")',
-  submitFormButton:
-    'button:has-text("Enviar mi CV"), a:has-text("Enviar mi CV"), button[type="submit"]:has-text("Postular"), button[type="submit"]:has-text("Enviar"), button:has-text("Finalizar"), button:has-text("Enviar postulación"), button:has-text("Continuar"), input[type="submit"]',
   appliedBadge:
     ':is(span, p, button, a):text-is("Postulado"), :is(span, p, button, a):text-is("¡Postulado!"), :is(span, p, button, a):text-is("Ya postulado"), :is(span, div, p, h1, h2, h3):has-text("Te postulaste correctamente"), :is(span, div, p, h1, h2, h3):has-text("Ya aplicaste a esta oferta"), :is(span, div, p, h1, h2, h3):has-text("Ya te postulaste"), :is(span, div, p, h1, h2, h3):has-text("Te has postulado"), :is(span, div, p, h1, h2, h3):has-text("Postulación enviada"), :is(span, div, p, h1, h2, h3):has-text("¡Enhorabuena!")',
-  questionModal:
-    '[role="dialog"]:visible, .popup:visible, .modal:visible, form[action*="postular"], form[action*="apply"]',
-  inlineQuestionHeader:
-    '[data-offers-grid-apply-container]:not(.hide) form[form-apply-kq], :is(h1, h2, h3, h4, p, div, span):has-text("Preguntas de selección")',
+  classicKqForm: 'form[action*="/candidate/kq"], form:has(#btnKiller)',
+  classicKqSubmit: '#btnKiller, input[type="submit"][value*="Enviar mi CV" i]',
+  inlineKqForm: 'form[form-apply-kq]',
   inlineQuestionInput:
     'textarea#inputText:visible, textarea[answer-kq]:visible, input[placeholder*="Escribe tu respuesta" i]:visible, textarea[placeholder*="Escribe tu respuesta" i]:visible',
-  sendCvButton:
-    '[show-btn-apply]:not(.hide) a[data-apply-ac-kq], a[data-apply-ac-kq]:visible, button:has-text("Enviar mi CV"):visible, a:has-text("Enviar mi CV"):visible',
 } as const;
 
 /**
@@ -283,60 +278,46 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
       await effectiveApplyBtn.scrollIntoViewIfNeeded().catch(() => {});
       await this.browser.humanDelay(500, 1100);
       await effectiveApplyBtn.click();
+      await page.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
       await this.browser.humanDelay(1800, 2800);
 
-      // 1. Flujo inline conversacional de "Preguntas de selección" (panel derecho de Computrabajo)
-      const inlineResult = await this.handleInlineSelectionQuestions(
+      // 1. Flujo de página dedicada `/candidate/kq` (`form[action*="/candidate/kq"]` + `#btnKiller`, usado al abrir `/ofertas-de-trabajo/...`)
+      const classicResult = await this.handleClassicKillerQuestionsForm(
         page,
-        detailLocator,
         job,
         candidate,
         appId,
         mode,
       );
+      if (classicResult.earlyStop) return classicResult.earlyStop;
+      stepsCompleted += classicResult.stepsCompleted;
+
+      // 2. Flujo inline conversacional `form[form-apply-kq]` (si se abrió en panel dividido o popup)
+      const inlineResult = classicResult.hadQuestions
+        ? { stepsCompleted: 0, hadQuestions: false }
+        : await this.handleInlineSelectionQuestions(page, job, candidate, appId);
       if (inlineResult.earlyStop) return inlineResult.earlyStop;
       stepsCompleted += inlineResult.stepsCompleted;
 
-      // 2. Flujo clásico de modal/formulario si Computrabajo abrió un diálogo
-      const questionContainer = page.locator(CT_SELECTORS.questionModal).first();
-      if (await questionContainer.isVisible().catch(() => false)) {
-        const earlyStop = await this.formFiller.fillAndResolveStep({
-          page,
-          container: questionContainer,
-          stepIndex: stepsCompleted + 1,
-          job,
-          candidate,
-          applicationId: appId,
-          mode,
-        });
-        if (earlyStop) return earlyStop;
-
-        const submitBtn = questionContainer.locator(CT_SELECTORS.submitFormButton).first();
-        if (await submitBtn.isVisible().catch(() => false)) {
-          await submitBtn.scrollIntoViewIfNeeded().catch(() => {});
-          await this.browser.humanDelay(400, 900);
-          await submitBtn.click();
-          await this.browser.humanDelay(1800, 2800);
-        }
-        stepsCompleted += 1;
-      }
-
+      const hadAnyQuestions = classicResult.hadQuestions || inlineResult.hadQuestions;
+      const stillOnClassicKq =
+        page.url().toLowerCase().includes('/candidate/kq') ||
+        (await page.locator(CT_SELECTORS.classicKqSubmit).first().isVisible().catch(() => false));
       const stillHasInlineQuestions =
-        (await detailLocator.locator(CT_SELECTORS.inlineQuestionHeader).first().isVisible().catch(() => false)) ||
+        (await page.locator(CT_SELECTORS.inlineKqForm).first().isVisible().catch(() => false)) ||
         (await page.locator(CT_SELECTORS.inlineQuestionInput).first().isVisible().catch(() => false));
       const stillHasApplyBtn =
         (await detailLocator.locator(CT_SELECTORS.applyButton).first().isVisible().catch(() => false)) ||
         (await page.locator(CT_SELECTORS.applyButton).first().isVisible().catch(() => false));
-      const confirmed =
-        (await detailLocator.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false)) ||
-        (await page.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false));
+      const confirmed = await this.isConfirmedVisible(page, detailLocator);
 
-      if (stillHasInlineQuestions || !confirmed) {
-        const shouldFail = stillHasInlineQuestions || inlineResult.hadQuestions || stillHasApplyBtn;
+      if (stillOnClassicKq || stillHasInlineQuestions || !confirmed) {
+        const shouldFail =
+          stillOnClassicKq || stillHasInlineQuestions || hadAnyQuestions || stillHasApplyBtn;
         if (shouldFail) {
-          const reason = stillHasInlineQuestions
+          const reason = stillOnClassicKq || stillHasInlineQuestions
             ? 'Quedaron preguntas de selección pendientes sin completar en Computrabajo.'
-            : inlineResult.hadQuestions
+            : hadAnyQuestions
               ? 'No se vio confirmación final ("¡Te postulaste correctamente!") tras responder preguntas en Computrabajo.'
               : 'No se confirmó el envío en Computrabajo (el botón "Postularme" sigue activo).';
           this.logger.warn('Computrabajo', `${reason} Oferta: "${job.title}"`);
@@ -380,34 +361,126 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
   }
 
   /**
-   * Resuelve paso a paso el formulario conversacional `form[form-apply-kq]` de Computrabajo
-   * dentro de `[data-offers-grid-apply-container]`, usando los atributos exactos del DOM:
-   * - `[data-step="<n>"][data-kq-user-step="true"]` y `[data-kq-question-text]`
-   * - Radios en `[data-kq-question-radio="<n>"]:not(.hide) label.radio`
-   * - Texto libre en `textarea#inputText` (`[answer-kq]`) + envío en `[icon-arrow]` (`span.i_arrow_up`)
-   * - Envío final en `[show-btn-apply]:not(.hide) a[data-apply-ac-kq]` ("Enviar mi CV")
+   * Resuelve el formulario completo de preguntas en la página dedicada `candidato.ar.computrabajo.com/candidate/kq`.
    */
-  private async handleInlineSelectionQuestions(
+  private async handleClassicKillerQuestionsForm(
     page: Page,
-    detailLocator: ReturnType<Page['locator']>,
     job: JobContext,
     candidate: CandidateBundle,
     applicationId: number,
-    _mode: ApplyMode,
+    mode: ApplyMode,
   ): Promise<{ stepsCompleted: number; hadQuestions: boolean; earlyStop?: PortalApplyResult }> {
+    const kqForm = page.locator(CT_SELECTORS.classicKqForm).first();
+    const appeared = await kqForm
+      .waitFor({ state: 'visible', timeout: 5000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!appeared) return { stepsCompleted: 0, hadQuestions: false };
+
+    const questionBlocks = kqForm.locator('.field_textarea, .field_radio_box');
+    const totalBlocks = await questionBlocks.count().catch(() => 0);
+    if (totalBlocks === 0) return { stepsCompleted: 0, hadQuestions: true };
+
+    this.logger.info(
+      'Computrabajo',
+      `📋 Formulario /candidate/kq detectado (${totalBlocks} pregunta/s) en "${job.title}".`,
+    );
+
     let stepsCompleted = 0;
-    let hadQuestions = false;
 
-    const applyContainer = page.locator('[data-offers-grid-apply-container]:not(.hide)').first();
-    const kqForm = applyContainer.locator('form[form-apply-kq]').first();
+    for (let idx = 0; idx < totalBlocks; idx++) {
+      const block = questionBlocks.nth(idx);
+      if (!(await block.isVisible().catch(() => false))) continue;
 
-    // Esperar brevemente por si el contenedor de Killer Questions tarda en montarse tras clic en "Postularme"
-    const hasKqForm = await kqForm.isVisible({ timeout: 4000 }).catch(() => false);
-    if (!hasKqForm) {
-      return { stepsCompleted: 0, hadQuestions: false };
+      const labelText = (
+        await block.locator('label.fs16, label:not(.radio)').first().innerText().catch(() => '')
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      const questionLabel = labelText || `Pregunta ${idx + 1}`;
+
+      const textarea = block.locator('textarea').first();
+      if ((await textarea.count().catch(() => 0)) > 0) {
+        const resolved = await this.formFiller.resolveSingleInlineQuestion({
+          page,
+          field: {
+            fieldKey: `ct_classic_text_${idx + 1}`,
+            label: questionLabel,
+            type: 'textarea',
+            required: true,
+          },
+          stepIndex: idx + 1,
+          job,
+          candidate,
+          applicationId,
+        });
+        if (resolved.earlyStop) return { stepsCompleted, hadQuestions: true, earlyStop: resolved.earlyStop };
+        if (!resolved.value) return { stepsCompleted, hadQuestions: true };
+
+        await textarea.scrollIntoViewIfNeeded().catch(() => {});
+        await textarea.click().catch(() => {});
+        await textarea.fill(resolved.value);
+        stepsCompleted += 1;
+        await this.browser.humanDelay(250, 550);
+        continue;
+      }
+
+      const radioRes = await this.answerAndClickRadioGroup({
+        page,
+        container: block,
+        questionLabel,
+        fieldKey: `ct_classic_radio_${idx + 1}`,
+        stepIndex: idx + 1,
+        job,
+        candidate,
+        applicationId,
+      });
+      if (radioRes.earlyStop) return { stepsCompleted, hadQuestions: true, earlyStop: radioRes.earlyStop };
+      if (!radioRes.clicked) return { stepsCompleted, hadQuestions: true };
+      stepsCompleted += 1;
     }
 
-    hadQuestions = true;
+    if (mode === 'fill-and-pause') {
+      const approved = await this.formFiller.confirmBeforeSubmit(job);
+      if (!approved) {
+        this.storage.updateApplication(applicationId, 'cancelled', stepsCompleted);
+        this.storage.updateJobStatus(job.jobKey, 'skipped', 'human');
+        return { stepsCompleted, hadQuestions: true, earlyStop: { status: 'cancelled', stepsCompleted } };
+      }
+    }
+
+    const submitBtn = page.locator(CT_SELECTORS.classicKqSubmit).first();
+    if (await submitBtn.isVisible().catch(() => false)) {
+      await submitBtn.scrollIntoViewIfNeeded().catch(() => {});
+      await this.browser.humanDelay(400, 900);
+      await submitBtn.click();
+      await page.waitForLoadState('domcontentloaded', { timeout: 12000 }).catch(() => {});
+      stepsCompleted += 1;
+      await this.waitForAppliedConfirmation(page, 12000);
+    }
+
+    return { stepsCompleted, hadQuestions: true };
+  }
+
+  /**
+   * Resuelve el formulario conversacional `form[form-apply-kq]` (panel dividido / popup).
+   */
+  private async handleInlineSelectionQuestions(
+    page: Page,
+    job: JobContext,
+    candidate: CandidateBundle,
+    applicationId: number,
+  ): Promise<{ stepsCompleted: number; hadQuestions: boolean; earlyStop?: PortalApplyResult }> {
+    const kqForm = page.locator(CT_SELECTORS.inlineKqForm).first();
+    const hasKqForm = await kqForm
+      .waitFor({ state: 'visible', timeout: 3500 })
+      .then(() => true)
+      .catch(() => false);
+    if (!hasKqForm) return { stepsCompleted: 0, hadQuestions: false };
+
+    const applyContainer = page
+      .locator('[data-offers-grid-apply-container]:not(.hide), [popup-offer-kq-container]:visible')
+      .first();
     const rawNumKq = await kqForm.getAttribute('data-num-kq').catch(() => null);
     const totalSteps = Math.max(
       1,
@@ -416,28 +489,20 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
         15,
     );
 
-    const scrollBoxAnswerToBottom = async (): Promise<void> => {
-      await applyContainer
-        .evaluate((root) => {
-          const boxAnswer = root.querySelector<HTMLElement>('[box-answer], .box_answer');
-          if (boxAnswer) {
-            boxAnswer.scrollTop = boxAnswer.scrollHeight;
-          }
-          root.scrollTop = root.scrollHeight;
-        })
-        .catch(() => {});
-    };
-
-    const waitUntilVisible = async (
+    const scrollAndWait = async (
       locator: ReturnType<Page['locator']>,
       timeoutMs = 15000,
     ): Promise<boolean> => {
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
-        await scrollBoxAnswerToBottom();
-        if (await locator.isVisible().catch(() => false)) {
-          return true;
-        }
+        await applyContainer
+          .evaluate((root) => {
+            const box = root.querySelector<HTMLElement>('[box-answer], .box_answer');
+            if (box) box.scrollTop = box.scrollHeight;
+            root.scrollTop = root.scrollHeight;
+          })
+          .catch(() => {});
+        if (await locator.isVisible().catch(() => false)) return true;
         await new Promise((resolvePromise) => setTimeout(resolvePromise, 400));
       }
       return false;
@@ -448,132 +513,50 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
       `📋 Formulario conversacional detectado (${totalSteps} pregunta/s) en "${job.title}".`,
     );
 
+    let stepsCompleted = 0;
+
     for (let step = 1; step <= totalSteps; step++) {
-      const alreadyConfirmed =
-        (await detailLocator.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false)) ||
-        (await page.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false));
-      if (alreadyConfirmed) {
-        break;
-      }
+      if (await this.isConfirmedVisible(page)) break;
 
       const stepDiv = kqForm.locator(`[data-step="${step}"][data-kq-user-step="true"]`).first();
-      const stepVisible = await waitUntilVisible(stepDiv, 15000);
-      if (!stepVisible) {
-        this.logger.warn(
-          'Computrabajo',
-          `No apareció el paso ${step}/${totalSteps} en "${job.title}".`,
-        );
-        break;
-      }
+      if (!(await scrollAndWait(stepDiv, 15000))) break;
 
       const labelEl = stepDiv.locator('[data-kq-question-text]').first();
-      const questionText = (
+      const questionLabel = (
         (await labelEl.getAttribute('data-kq-question-text').catch(() => '')) ||
         (await labelEl.innerText().catch(() => ''))
       )
         .replace(/\s+/g, ' ')
         .trim();
-
-      if (!questionText) {
-        this.logger.warn('Computrabajo', `Pregunta vacía en paso ${step}/${totalSteps}.`);
-        break;
-      }
+      if (!questionLabel) break;
 
       const isRadioStep = (await stepDiv.getAttribute('data-kq-radio').catch(() => null)) === 'true';
-
       if (isRadioStep) {
-        // Esperar a que termine el efecto typewriter y Computrabajo quite `.hide` del grupo de radios
-        const radioGroup = stepDiv.locator(`[data-kq-question-radio="${step}"]:not(.hide), .group:not(.hide)`).first();
-        const groupVisible = await waitUntilVisible(radioGroup, 15000);
-        if (!groupVisible) {
-          this.logger.warn(
-            'Computrabajo',
-            `Timeout esperando opciones radio del paso ${step}/${totalSteps}: "${questionText}".`,
-          );
-          break;
-        }
+        const radioGroup = stepDiv
+          .locator(`[data-kq-question-radio="${step}"]:not(.hide), .group:not(.hide)`)
+          .first();
+        if (!(await scrollAndWait(radioGroup, 15000))) break;
 
-        const radioLabels = radioGroup.locator('label.radio');
-        const optionCount = await radioLabels.count().catch(() => 0);
-        const options: Array<{ index: number; text: string }> = [];
-        for (let i = 0; i < optionCount; i++) {
-          const optText = (
-            await radioLabels
-              .nth(i)
-              .locator('.label_box')
-              .first()
-              .innerText()
-              .catch(async () => radioLabels.nth(i).innerText().catch(() => ''))
-          )
-            .replace(/\s+/g, ' ')
-            .trim();
-          if (optText) {
-            options.push({ index: i, text: optText });
-          }
-        }
-
-        if (options.length === 0) {
-          this.logger.warn('Computrabajo', `Sin opciones radio visibles en paso ${step}.`);
-          break;
-        }
-
-        const resolved = await this.formFiller.resolveSingleInlineQuestion({
+        const radioRes = await this.answerAndClickRadioGroup({
           page,
-          field: {
-            fieldKey: `ct_kq_radio_${step}`,
-            label: questionText,
-            type: 'radio',
-            required: true,
-            options: options.map((opt) => opt.text),
-          },
+          container: radioGroup,
+          questionLabel,
+          fieldKey: `ct_kq_radio_${step}`,
           stepIndex: step,
           job,
           candidate,
           applicationId,
         });
-        if (resolved.earlyStop) {
-          return { stepsCompleted, hadQuestions, earlyStop: resolved.earlyStop };
-        }
-        if (!resolved.value) {
-          break;
-        }
-
-        const chosenLower = resolved.value.toLowerCase();
-        const matched =
-          options.find((opt) => opt.text.toLowerCase() === chosenLower) ??
-          options.find((opt) => opt.text.toLowerCase().includes(chosenLower)) ??
-          options.find((opt) => chosenLower.includes(opt.text.toLowerCase()));
-
-        if (!matched) {
-          this.logger.warn(
-            'Computrabajo',
-            `Opción "${resolved.value}" no coincide con radios [${options.map((o) => o.text).join(', ')}].`,
-          );
-          break;
-        }
-
-        const targetRadio = radioLabels.nth(matched.index);
-        await scrollBoxAnswerToBottom();
-        await targetRadio.scrollIntoViewIfNeeded().catch(() => {});
-        await this.browser.humanDelay(350, 750);
-        await targetRadio.click();
+        if (radioRes.earlyStop) return { stepsCompleted, hadQuestions: true, earlyStop: radioRes.earlyStop };
+        if (!radioRes.clicked) break;
         stepsCompleted += 1;
         await this.browser.humanDelay(700, 1200);
         continue;
       }
 
-      // Paso de texto libre (`textarea#inputText` / `[answer-kq]` + `<span icon-arrow>`)
       const textArea = applyContainer.locator('textarea#inputText, textarea[answer-kq]').first();
-      const inputReady = await waitUntilVisible(textArea, 15000);
-      if (!inputReady) {
-        this.logger.warn(
-          'Computrabajo',
-          `Timeout esperando textarea habilitado en paso ${step}/${totalSteps}: "${questionText}".`,
-        );
-        break;
-      }
+      if (!(await scrollAndWait(textArea, 15000))) break;
 
-      // Esperar a que el textarea esté habilitado (puede estar disabled unos ms durante la transición)
       const enableDeadline = Date.now() + 8000;
       while (Date.now() < enableDeadline) {
         if (await textArea.isEnabled().catch(() => false)) break;
@@ -582,65 +565,133 @@ export class ComputrabajoAdapter implements JobPortalAdapter {
 
       const resolved = await this.formFiller.resolveSingleInlineQuestion({
         page,
-        field: {
-          fieldKey: `ct_kq_text_${step}`,
-          label: questionText,
-          type: 'text',
-          required: true,
-        },
+        field: { fieldKey: `ct_kq_text_${step}`, label: questionLabel, type: 'text', required: true },
         stepIndex: step,
         job,
         candidate,
         applicationId,
       });
-      if (resolved.earlyStop) {
-        return { stepsCompleted, hadQuestions, earlyStop: resolved.earlyStop };
-      }
-      if (!resolved.value) {
-        break;
-      }
+      if (resolved.earlyStop) return { stepsCompleted, hadQuestions: true, earlyStop: resolved.earlyStop };
+      if (!resolved.value) break;
 
       await textArea.scrollIntoViewIfNeeded().catch(() => {});
       await textArea.click().catch(() => {});
       await textArea.fill(resolved.value);
       await this.browser.humanDelay(350, 750);
 
-      // Botón real de envío en Computrabajo: `<span class="icon i_arrow_up" icon-arrow=""></span>`
       const arrowSendIcon = applyContainer.locator('[icon-arrow], span.i_arrow_up').first();
       if (await arrowSendIcon.isVisible().catch(() => false)) {
-        await arrowSendIcon.scrollIntoViewIfNeeded().catch(() => {});
         await arrowSendIcon.click();
       } else {
         await textArea.press('Enter').catch(() => {});
       }
-
       stepsCompleted += 1;
       await this.browser.humanDelay(700, 1200);
     }
 
-    // Al finalizar todas las preguntas, esperar a que aparezca `[show-btn-apply]:not(.hide) a[data-apply-ac-kq]` ("Enviar mi CV")
     const sendCvBtn = applyContainer
       .locator('[show-btn-apply]:not(.hide) a[data-apply-ac-kq], a[data-apply-ac-kq]')
       .first();
-    const canSendCv = await waitUntilVisible(sendCvBtn, 15000);
-    if (canSendCv) {
+    if (await scrollAndWait(sendCvBtn, 15000)) {
       await sendCvBtn.scrollIntoViewIfNeeded().catch(() => {});
       await this.browser.humanDelay(400, 900);
       await sendCvBtn.click();
       stepsCompleted += 1;
-
-      // Esperar hasta 12s la pantalla de confirmación "¡Te postulaste correctamente!"
-      const confirmDeadline = Date.now() + 12000;
-      while (Date.now() < confirmDeadline) {
-        const isConfirmed =
-          (await detailLocator.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false)) ||
-          (await page.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false));
-        if (isConfirmed) break;
-        await new Promise((resolvePromise) => setTimeout(resolvePromise, 400));
-      }
+      await this.waitForAppliedConfirmation(page, 12000);
     }
 
-    return { stepsCompleted, hadQuestions };
+    return { stepsCompleted, hadQuestions: true };
+  }
+
+  /** Helper compartido para leer opciones `label.radio`, razonar la mejor respuesta y hacer clic. */
+  private async answerAndClickRadioGroup(params: {
+    page: Page;
+    container: ReturnType<Page['locator']>;
+    questionLabel: string;
+    fieldKey: string;
+    stepIndex: number;
+    job: JobContext;
+    candidate: CandidateBundle;
+    applicationId: number;
+  }): Promise<{ clicked: boolean; earlyStop?: PortalApplyResult }> {
+    const { page, container, questionLabel, fieldKey, stepIndex, job, candidate, applicationId } = params;
+    const radioLabels = container.locator('label.radio');
+    const radioCount = await radioLabels.count().catch(() => 0);
+    const options: Array<{ index: number; text: string }> = [];
+
+    for (let i = 0; i < radioCount; i++) {
+      const optText = (
+        await radioLabels
+          .nth(i)
+          .locator('.label_box')
+          .first()
+          .innerText()
+          .catch(async () => radioLabels.nth(i).innerText().catch(() => ''))
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (optText) options.push({ index: i, text: optText });
+    }
+    if (options.length === 0) return { clicked: false };
+
+    const resolved = await this.formFiller.resolveSingleInlineQuestion({
+      page,
+      field: {
+        fieldKey,
+        label: questionLabel,
+        type: 'radio',
+        required: true,
+        options: options.map((opt) => opt.text),
+      },
+      stepIndex,
+      job,
+      candidate,
+      applicationId,
+    });
+    if (resolved.earlyStop) return { clicked: false, earlyStop: resolved.earlyStop };
+    if (!resolved.value) return { clicked: false };
+
+    const chosenLower = resolved.value.toLowerCase();
+    const matched =
+      options.find((opt) => opt.text.toLowerCase() === chosenLower) ??
+      options.find((opt) => opt.text.toLowerCase().includes(chosenLower)) ??
+      options.find((opt) => chosenLower.includes(opt.text.toLowerCase()));
+
+    if (!matched) {
+      this.logger.warn(
+        'Computrabajo',
+        `Opción "${resolved.value}" no coincide con radios [${options.map((o) => o.text).join(', ')}] en "${questionLabel}".`,
+      );
+      return { clicked: false };
+    }
+
+    const targetRadio = radioLabels.nth(matched.index);
+    await targetRadio.scrollIntoViewIfNeeded().catch(() => {});
+    await this.browser.humanDelay(250, 550);
+    await targetRadio.click();
+    return { clicked: true };
+  }
+
+  private async isConfirmedVisible(
+    page: Page,
+    detailLocator?: ReturnType<Page['locator']>,
+  ): Promise<boolean> {
+    if (
+      detailLocator &&
+      (await detailLocator.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false))
+    ) {
+      return true;
+    }
+    return page.locator(CT_SELECTORS.appliedBadge).first().isVisible().catch(() => false);
+  }
+
+  private async waitForAppliedConfirmation(page: Page, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await this.isConfirmedVisible(page)) return true;
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 400));
+    }
+    return false;
   }
 
   /** Lee título, descripción (con reintentos cortos) y disponibilidad de botón "Postularme" en la página actual. */
