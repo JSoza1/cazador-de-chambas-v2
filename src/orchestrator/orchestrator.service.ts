@@ -98,7 +98,16 @@ export class OrchestratorService {
           `🔍 [${adapter.displayName}] === ${search.name} (máx ${search.maxPages} págs) ===`,
         );
 
-        await adapter.openSearchUrl(page, search.url);
+        try {
+          await adapter.openSearchUrl(page, search.url);
+        } catch (navError) {
+          const msg = navError instanceof Error ? navError.message : String(navError);
+          this.logger.warn(
+            'Scraper',
+            `⚠️  Error/timeout abriendo búsqueda "${search.name}": ${msg}. Omitiendo búsqueda y continuando...`,
+          );
+          continue;
+        }
         const canContinueSearch = await this.guardPortalAccessForCycle(
           page,
           adapter,
@@ -198,7 +207,17 @@ export class OrchestratorService {
 
             // Ubicación y modalidad se evalúan semánticamente con la IA (para interpretar presencial/híbrido en Buenos Aires o CABA vs otras zonas).
             // 1. Abrir detalle y leer descripción
-            const detail = await adapter.openJobDetail(page, card);
+            let detail;
+            try {
+              detail = await adapter.openJobDetail(page, card);
+            } catch (detailError) {
+              const msg = detailError instanceof Error ? detailError.message : String(detailError);
+              this.logger.warn(
+                'Scraper',
+                `⚠️  Error/timeout abriendo detalle de "${card.title}" (${card.portalJobId}): ${msg}. Saltando oferta y continuando...`,
+              );
+              continue;
+            }
             if (detail.alreadyApplied) {
               this.logger.info('Skip', `✅ Ya estabas postulado: "${detail.title}"`);
               this.storage.upsertJob({
