@@ -321,10 +321,12 @@ export class PortalFormFillerService {
       const field = fieldByKey.get(answer.fieldKey);
       if (!field) continue;
 
-      this.logger.info(
+      this.logger.info('Apply', `  ❓ Pregunta: ${field.label}`);
+      this.logger.success(
         'Apply',
-        `  • ${field.label} => "${answer.value}" [${answer.confidence}/${answer.source}] (${answer.reasoning})`,
+        `  ✍️  Respuesta enviada: "${answer.value}" [${answer.confidence}/${answer.source}]`,
       );
+      this.logger.info('Apply', `  🧠 Motivo: ${answer.reasoning}`);
 
       this.storage.recordApplicationAnswer({
         applicationId,
@@ -380,10 +382,12 @@ export class PortalFormFillerService {
     const plan = await this.reasoner.planStep([field], job, candidate);
     const answer = plan.answers[0];
     if (answer) {
-      this.logger.info(
+      this.logger.info('Apply', `  ❓ Pregunta: ${field.label}`);
+      this.logger.success(
         'Apply',
-        `  • ${field.label} => "${answer.value}" [${answer.confidence}/${answer.source}] (${answer.reasoning})`,
+        `  ✍️  Respuesta enviada: "${answer.value}" [${answer.confidence}/${answer.source}]`,
       );
+      this.logger.info('Apply', `  🧠 Motivo: ${answer.reasoning}`);
       this.storage.recordApplicationAnswer({
         applicationId,
         stepIndex,
